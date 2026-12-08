@@ -1,0 +1,11 @@
+# DIY board defaults, layered after the vendored shared defaults and
+# before the project defaults (see ../../project/CMakeLists.txt).
+
+# The muse-remote firmware never uses Bluetooth (upstream's app did;
+# ours talks Wi-Fi WebSocket on both board targets). Off saves flash.
+CONFIG_BT_ENABLED=n
+
+# Target hardware is the DevKitC-1 N8R8: 8 MB flash, 8 MB octal PSRAM.
+# The shared defaults already select 8 MB flash and octal PSRAM at
+# 80 MHz; nothing to add here. On a no-PSRAM variant (plain N8) the
+# SPIRAM settings are inert and LVGL simply draws from internal RAM.

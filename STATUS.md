@@ -29,13 +29,29 @@ As of 2026-12-07. This file is the honest ledger; the demo output
 
 ## Source-complete, not compiled
 
-- **Firmware** (`firmware/project/`) — fork of 78/voicestick's ESP-IDF
-  firmware (vendored, MIT, commit `fd9a183`): upstream board layer kept,
-  BLE transport replaced by `voice_ws` (Wi-Fi WebSocket), app rewritten
-  against our protocol. **Not compiled**: no ESP-IDF toolchain in this
-  VM. Installing one is a single planned download window (ESP-IDF v5 +
-  registry components button/cjson/esp_websocket_client) that hasn't
-  been run. First-build fix-ups are pre-listed in `firmware/BUILD.md`.
+- **Firmware, StickS3 target** (`firmware/project/`) — fork of
+  78/voicestick's ESP-IDF firmware (vendored, MIT, commit `fd9a183`):
+  upstream board layer kept, BLE transport replaced by `voice_ws`
+  (Wi-Fi WebSocket), app rewritten against our protocol. **Not
+  compiled**: no ESP-IDF toolchain in this VM. Installing one is a
+  single planned download window (ESP-IDF v5 + registry components
+  button/cjson/esp_websocket_client) that hasn't been run. First-build
+  fix-ups are pre-listed in `firmware/BUILD.md`.
+- **Firmware, DIY target** (`firmware/boards/diy-esp32s3/`, added
+  2026-12-07) — a second `board_api` implementation for a hand-built
+  board: ESP32-S3-DevKitC-1 + ST7789 module + INMP441 microphone,
+  selected with `-DMUSE_BOARD=diy_esp32s3`; the app, transport and
+  screen component are shared with the StickS3 target unchanged
+  (`main/CMakeLists.txt` no longer names board-specific components).
+  Guide: `firmware/DIY-BUILD.md`. **Wiring accuracy gate PASSED**:
+  `firmware/diagrams/check_pin_consistency.py` verifies the HAL pin
+  header, the guide's pin table and both drawn diagrams
+  (paper-figures style, exported PDF/SVG/PNG) agree on all 13
+  signals, with header positions checked against Espressif's
+  DevKitC-1 tables. **Not compiled, not run on parts** — same
+  toolchain window as the StickS3 target; its own expected fix-ups
+  (INMP441 slot alignment, `diy_pins` component resolution) are
+  listed in the guide's build record.
 - **iOS client** (`ios/`) — SwiftUI source speaking the protocol.
   **Not compiled**: no Xcode here; build-on-Mac steps in `ios/README.md`.
 

@@ -1,6 +1,21 @@
-# Firmware — M5Stack StickS3
+# Firmware — two board targets, one app
 
-The firmware is a **fork of [78/voicestick](https://github.com/78/voicestick)**
+The firmware runs on two boards, selected at build time with
+`MUSE_BOARD` (see `project/CMakeLists.txt`):
+
+- **`m5stack_stick_s3`** (default) — the M5Stack StickS3. This page is
+  its build guide.
+- **`diy_esp32s3`** — a hand-built board from commodity parts
+  (ESP32-S3-DevKitC-1, ST7789 module, INMP441 microphone). Its guide
+  is [`DIY-BUILD.md`](DIY-BUILD.md), with the wiring drawn and
+  machine-checked against the code.
+
+Both targets share the app (`project/main/muse_main.c`), the
+transport (`project/components/voice_ws`), and upstream's
+`ui_status` screen component; only the `board_api` implementation
+differs.
+
+The StickS3 firmware is a **fork of [78/voicestick](https://github.com/78/voicestick)**
 (MIT, actively maintained, built for this exact board), vendored under
 [`vendor/voicestick/`](vendor/voicestick/VENDOR.md) with its licence and
 attribution intact. Upstream turns the StickS3 into a Bluetooth dictation
@@ -21,12 +36,18 @@ firmware/
         m5stack_stick_s3/  the StickS3 board (ES8311 codec, LCD, buttons)
         shared/            ES8311 input + LVGL ui_status implementations
   project/               OUR firmware project (this is what you build)
-    CMakeLists.txt       upstream board machinery + our components
+    CMakeLists.txt       board selection (MUSE_BOARD) + our components
     main/
       muse_main.c        the app: queue + buttons + PTT + screen mapping
       Kconfig.projbuild  Wi-Fi SSID/password, bridge URL, token, name
     components/
       voice_ws/          OUR transport: Wi-Fi WebSocket to the bridge
+  boards/
+    diy-esp32s3/         the DIY board target (see DIY-BUILD.md):
+                         diy_pins (the pin map as constants), board,
+                         inmp441_input components
+  diagrams/              the DIY wiring drawings + the pin-consistency
+                         gate that checks them against the code
 ```
 
 ## What the fork keeps, what it replaces

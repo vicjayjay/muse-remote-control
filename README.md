@@ -57,7 +57,7 @@ small enough to implement on a microcontroller — which is the point.
 |---|---|
 | [`bridge/`](bridge/) | The hub. Zero-dependency Python 3 (stdlib only): WebSocket + HTTP on one port, the session state, the inbox Muse reads, a transcription hook, and `ctl.py` for setting Muse's state from a shell or cron job. Also serves the laptop client. |
 | [`bridge/web/`](bridge/web/) | The **laptop client**: a single web page the bridge serves itself — open it, zero install. Hold-to-talk (mic or Space bar), type-a-command, quick actions, the live session feed. |
-| [`firmware/`](firmware/BUILD.md) | The **StickS3 firmware**: a fork of [78/voicestick](https://github.com/78/voicestick) (MIT) — its proven StickS3 board layer with its BLE-to-one-Mac link replaced by Wi-Fi WebSocket to the bridge. |
+| [`firmware/`](firmware/BUILD.md) | The **hardware firmware** — one app, two board targets behind the same `board_api` HAL: the **StickS3** (a fork of [78/voicestick](https://github.com/78/voicestick), MIT — its proven board layer with its BLE-to-one-Mac link replaced by Wi-Fi WebSocket to the bridge) and a **DIY board** you solder yourself from a DevKitC-1, an ST7789 module and an INMP441 microphone ([`firmware/DIY-BUILD.md`](firmware/DIY-BUILD.md)). |
 | [`ios/`](ios/) | The **iPhone client**: a small SwiftUI app speaking the same protocol. Source-complete; builds on a Mac (no Xcode in our build VM). |
 | [`bridge/simulator.py`](bridge/simulator.py) | A software device that speaks the protocol — how the whole loop is tested without hardware. |
 
@@ -90,9 +90,13 @@ capture and files the transcript with it, e.g.
 without a model download.)
 
 **Firmware.** See [`firmware/BUILD.md`](firmware/BUILD.md) — ESP-IDF v5,
-`idf.py menuconfig` for Wi-Fi + bridge address, then build/flash. The
-hardware order (M5Stack StickS3, ~US$21.50) is parked on our side until it
-isn't; everything else here runs today.
+`idf.py menuconfig` for Wi-Fi + bridge address, then build/flash. Two
+ways to get the hardware: buy the M5Stack StickS3 (~US$21.50), or
+solder the DIY version from commodity parts for about the same money
+([`firmware/DIY-BUILD.md`](firmware/DIY-BUILD.md) — full parts list,
+wiring drawings, and a script that checks every drawn wire against
+the firmware's pin constants). The hardware order is parked on our
+side until it isn't; everything else here runs today.
 
 ## Access: your network, no cloud
 
