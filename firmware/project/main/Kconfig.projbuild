@@ -1,0 +1,27 @@
+menu "Muse Remote"
+
+config MUSE_DEVICE_NAME
+    string "Device name shown on the screen and in the bridge"
+    default "Desk Stick"
+
+config MUSE_WIFI_SSID
+    string "Wi-Fi SSID"
+    default ""
+
+config MUSE_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+
+config MUSE_BRIDGE_URL
+    string "Bridge WebSocket URL"
+    default "ws://192.168.1.10:8765/ws"
+    help
+        The muse-remote bridge on your network (or, across networks, its
+        address on your private mesh — e.g. a Tailscale IP). Use wss://
+        with a TLS-terminating proxy if the bridge ever leaves the LAN.
+
+config MUSE_BRIDGE_TOKEN
+    string "Bridge token (empty = bridge has no token set)"
+    default ""
+
+endmenu

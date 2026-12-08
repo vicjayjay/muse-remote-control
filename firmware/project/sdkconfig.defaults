@@ -1,0 +1,5 @@
+# muse-remote firmware defaults, layered after the vendored upstream
+# defaults (see ../CMakeLists.txt). Wi-Fi station + the WebSocket client
+# are all we add; the board/display/codec settings come from upstream.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32

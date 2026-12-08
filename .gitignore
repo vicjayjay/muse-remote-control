@@ -1,0 +1,11 @@
+# Firmware build artifacts + local config
+.pio/
+build/
+build-*/
+sdkconfig
+dependencies.lock.*
+__pycache__/
+*.pyc
+
+# Bridge runtime data if someone points MUSE_REMOTE_HOME into the repo
+.muse-remote/

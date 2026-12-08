@@ -1,0 +1,54 @@
+muse-remote demo — bridge home: /tmp/muse-remote-demo-jo0vs_4f, port: 18765
+bridge is up
+
+== 1. laptop client page is served ==
+  [PASS] GET / returns the laptop client — 11606 bytes
+== 2. two clients connect at once ==
+  [PASS] A got a snapshot
+  [PASS] B got a snapshot
+== 3. state change from the Muse side reaches BOTH ==
+  [PASS] A saw state=working
+  [PASS] B saw state=working
+== 4. A's command appears in B's feed; B's voice is transcribed ==
+  [PASS] A command acked — queued
+  [PASS] B received A's command as an event — from device sim-a
+  [PASS] B voice ack carries the transcript — heard: turn on the kitchen lights
+  [PASS] A received B's voice event with transcript summary
+== 5. a late joiner gets the same view (snapshot + history) ==
+  [PASS] C snapshot state is current — working
+  [PASS] C history contains A's command
+  [PASS] C history contains B's voice transcript
+  [PASS] A saw state=waiting
+  [PASS] B saw state=waiting
+  [PASS] C saw state=waiting
+== 6. quick actions land in the shared feed ==
+  [PASS] C approve acked
+  [PASS] A received C's approve event
+== 7. ctl.py's path: writing state.json directly also broadcasts ==
+  [PASS] A saw state=done from the file write
+  [PASS] B saw state=done from the file write
+== 8. the Muse side inbox holds everything ==
+  [PASS] inbox has the command
+  [PASS] inbox has the voice record with transcript
+  [PASS] inbox voice audio file exists — /tmp/muse-remote-demo-jo0vs_4f/audio/822c4375.wav
+  [PASS] inbox has the action
+
+== bridge log ==
+[bridge 2026-12-08T03:57:21Z] muse-remote-bridge/0.1.0 listening on 0.0.0.0:18765, home=/tmp/muse-remote-demo-jo0vs_4f
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34128)
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34130)
+[bridge 2026-12-08T03:57:21Z] hello: sim-a (simulator, sim-a)
+[bridge 2026-12-08T03:57:21Z] hello: sim-b (simulator, sim-b)
+[bridge 2026-12-08T03:57:21Z] state set via HTTP: working
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34156)
+[bridge 2026-12-08T03:57:21Z] command from sim-a: book the ferry for Friday
+[bridge 2026-12-08T03:57:21Z] voice from sim-b: 16044 B -> heard: turn on the kitchen lights
+[bridge 2026-12-08T03:57:21Z] hello: sim-c (simulator, sim-c)
+[bridge 2026-12-08T03:57:21Z] state set via HTTP: waiting
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34170)
+[bridge 2026-12-08T03:57:21Z] action from sim-c: approve
+[bridge 2026-12-08T03:57:21Z] state.json appeared -> done: Demo: written to state.json
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34136)
+[bridge 2026-12-08T03:57:21Z] closed connection from ('127.0.0.1', 34150)
+
+== RESULT: PASS ==
