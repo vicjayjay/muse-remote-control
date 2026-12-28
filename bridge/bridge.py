@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wsproto  # noqa: E402
+import swarmbus_view  # noqa: E402
 
 VERSION = "muse-remote-bridge/0.1.0"
 STATES = ("idle", "working", "waiting", "done", "error")
@@ -64,6 +65,7 @@ TOKEN = os.environ.get("MUSE_REMOTE_TOKEN", "")
 TRANSCRIBE_CMD = os.environ.get("MUSE_REMOTE_TRANSCRIBE_CMD", "")
 WEB_PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 SKYDIVE_PAGE = WEB_PAGE.with_name("skydive.html")
+SWARMBUS_DIR = os.environ.get("MUSE_REMOTE_SWARMBUS_DIR", "")
 MAX_SKYDIVE_TEXT = 2000
 MAX_HTTP_BODY = 16384
 SKYDIVE_ID = re.compile(r"[a-f0-9]{32}")
@@ -431,7 +433,7 @@ class Bridge:
             f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         await writer.drain()
 
-    async def skydive_command(self, headers, body, writer, receipt_only=False):
+    async def skydive_command(self, headers, body, writer, receipt_only=False, messages_only=False):
         # A request is only a mailbox record. It is not a shell command,
         # an approval, or evidence of Muse's receipt/execution.
         async def reply(status, result):
@@ -451,6 +453,11 @@ class Bridge:
             data = json.loads(body)
         except (ValueError, UnicodeError):
             data = None
+        if messages_only:
+            if not isinstance(data, dict) or data:
+                return await reply(400, {"ok": False, "error": "empty JSON object required"})
+            result = await asyncio.to_thread(swarmbus_view.latest_messages, SWARMBUS_DIR)
+            return await reply(200, {"ok": True, **result})
         if receipt_only:
             if not isinstance(data, dict) or set(data) != {"id"}:
                 return await reply(400, {"ok": False, "error": "id required"})
@@ -524,9 +531,10 @@ class Bridge:
                 return await self._http_reply(writer, 403, b"local access only", "text/plain")
             payload = SKYDIVE_PAGE.read_bytes()
             ctype = "text/html; charset=utf-8"
-        elif method == "POST" and path in ("/skydive/command", "/skydive/receipt"):
+        elif method == "POST" and path in ("/skydive/command", "/skydive/receipt", "/skydive/messages"):
             return await self.skydive_command(headers, body, writer,
-                                              receipt_only=path.endswith("/receipt"))
+                                              receipt_only=path.endswith("/receipt"),
+                                              messages_only=path.endswith("/messages"))
         elif method == "GET" and path in ("/", "/index.html"):
             payload = WEB_PAGE.read_bytes()
             ctype = "text/html; charset=utf-8"
