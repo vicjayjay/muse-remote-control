@@ -283,6 +283,70 @@ class SkydiveTests(unittest.TestCase):
         self.assertEqual(result["receipt_id"],path.stem)
         self.assertEqual(self.request({},route="/skydive/messages")[1]["messages"][0]["signature"],"verified_legacy")
 
+    def browser_request(self, route, token=None, cookie=None, origin=None, data=None):
+        headers = {"Content-Type":"application/json", "Origin":origin or self.base}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        if cookie is not None:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(self.base + route, json.dumps(data or {}).encode(),
+                                     headers, method="POST")
+        try:
+            response = urllib.request.urlopen(req, timeout=4)
+        except urllib.error.HTTPError as err:
+            response = err
+        with response:
+            return response.code, json.load(response), response.headers
+
+    def test_remember_browser_flags_restart_and_revoke(self):
+        self.assertEqual(self.browser_request("/skydive/pair")[0],401)
+        code, result, hdr = self.browser_request("/skydive/pair",TOKEN)
+        self.assertEqual(code,200)
+        self.assertTrue(result["remembered"])
+        set_cookie = hdr["Set-Cookie"]
+        for flag in ("Max-Age=604800","Path=/skydive","HttpOnly","SameSite=Strict","Secure"):
+            self.assertIn(flag,set_cookie)
+        cookie = set_cookie.split(";",1)[0]
+        raw = cookie.split("=",1)[1]
+        disk = (self.home/"browser-sessions.json").read_text()
+        self.assertNotIn(raw,disk)
+        self.assertNotIn(TOKEN,disk)
+        self.assertTrue(self.browser_request("/skydive/session",cookie=cookie)[1]["remembered"])
+        self.assertEqual(self.browser_request("/skydive/pair",cookie=cookie)[0],401)
+        self.assertEqual(self.browser_request("/skydive/command",cookie=cookie,data=REQ)[0],200)
+        self.assertEqual(self.browser_request("/skydive/command",cookie=cookie,origin="https://evil.invalid",data=REQ)[0],403)
+        self.stop()
+        self.start(TOKEN)
+        self.assertTrue(self.browser_request("/skydive/session",cookie=cookie)[1]["remembered"])
+        code, result, hdr = self.browser_request("/skydive/forget",cookie=cookie)
+        self.assertEqual(code,200)
+        self.assertIn("Max-Age=0",hdr["Set-Cookie"])
+        self.assertFalse(self.browser_request("/skydive/session",cookie=cookie)[1]["remembered"])
+        self.assertEqual(self.browser_request("/skydive/command",cookie=cookie,data={**REQ,"id":"b"*32})[0],401)
+        self.assertEqual(len(self.records()),1)
+
+    def test_remember_expiry_and_pairing_rotation(self):
+        _,_,hdr=self.browser_request("/skydive/pair",TOKEN)
+        cookie=hdr["Set-Cookie"].split(";",1)[0]
+        self.stop()
+        self.start("rotated-fixture")
+        self.assertFalse(self.browser_request("/skydive/session",cookie=cookie)[1]["remembered"])
+        self.stop()
+        self.start(TOKEN)
+        path=self.home/"browser-sessions.json"
+        rows=json.loads(path.read_text())
+        for r in rows:
+            r["created"]=time.time()-604801
+            r["expires"]=time.time()-1
+        path.write_text(json.dumps(rows))
+        self.assertEqual(self.browser_request("/skydive/messages",cookie=cookie)[0],401)
+
+    def test_corrupt_session_store_fails_closed(self):
+        (self.home/"browser-sessions.json").write_text("{bad")
+        self.assertEqual(self.browser_request("/skydive/pair",TOKEN)[0],503)
+        self.assertEqual((self.home/"browser-sessions.json").read_text(),"{bad")
+        self.assertEqual(self.browser_request("/skydive/messages",cookie="__Secure-skydive-session="+"a"*43)[0],401)
+
     def test_unpaired_ws_no_command(self):
         async def run():
             # Raw websocket test uses the repo's frame codec.
