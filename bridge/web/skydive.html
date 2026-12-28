@@ -31,6 +31,13 @@
 <input id="lookupId" autocomplete="off" placeholder="32-character request ID">
 <button id="check" type="button">Check Muse receipt</button>
 <p class="small">Requests are not approvals. No action, deployment, live trading or shell execution is performed by this page. If the bridge is unavailable, nothing sends automatically.</p>
+<hr>
+<h2>Messages from Muse</h2>
+<p class="small">Direct messages from the existing synced hub. Verified means the signature matches Muse’s registered key. Unsigned, invalid or unverified messages are not authenticated instructions.</p>
+<button id="refreshMessages" type="button">Refresh Muse messages</button>
+<label><input id="autoRefresh" type="checkbox" checked style="width:auto"> Refresh every 30 seconds while this page is open</label>
+<output id="messageStatus" role="status">Pair locally, then refresh.</output>
+<div id="messages"></div>
 </main>
 <script>
 "use strict";
@@ -97,5 +104,30 @@ $("check").addEventListener("click", async()=>{
   }catch(_){$("receipt").textContent="Receipt unknown; no request was resent."}
   finally{clearTimeout(timer);busy=false;controls()}
 });
+async function refreshMessages(){
+  if(!$("token").value || document.hidden)return;
+  $("refreshMessages").disabled=true;
+  try{
+    const r=await fetch("/skydive/messages",{
+      method:"POST",credentials:"omit",cache:"no-store",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      body:"{}"});
+    const j=await r.json();
+    if(!r.ok||!j.ok){$("messageStatus").textContent="Not verified: "+(j.error||"unexpected response");return}
+    $("messages").replaceChildren();
+    $("messageStatus").textContent=j.status==="ok" ? j.messages.length+" direct Muse messages" : "Hub "+j.status;
+    for(const m of j.messages){
+      const block=document.createElement("details");
+      const title=document.createElement("summary");
+      const stamp = typeof m.ts==="number" ? new Date(m.ts).toISOString() : String(m.ts);
+      title.textContent="["+m.signature.toUpperCase()+"] "+m.subject+" · "+stamp;
+      const pre=document.createElement("p"); pre.style.whiteSpace="pre-wrap"; pre.textContent=m.body;
+      block.append(title,pre); $("messages").append(block);
+    }
+  }catch(_){$("messageStatus").textContent="Could not refresh the local hub."}
+  finally{$("refreshMessages").disabled=false}
+}
+$("refreshMessages").addEventListener("click",refreshMessages);
+setInterval(()=>{if($("autoRefresh").checked&&!$("refreshMessages").disabled)refreshMessages()},30000);
 controls();
 </script></body></html>
