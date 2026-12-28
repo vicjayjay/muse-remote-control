@@ -20,6 +20,9 @@
 <label for="token">Existing bridge pairing token</label>
 <input id="token" type="password" autocomplete="off" required>
 <p class="small">Enter on this laptop. The page never stores the token or includes it in the request record.</p>
+<button id="remember" type="button">Remember this browser for 7 days</button>
+<button id="forget" type="button" hidden>Forget this browser</button>
+<output id="pairStatus" role="status" aria-live="polite">Not remembered. Pair using your token.</output>
 <label for="text">Request for Muse</label>
 <textarea id="text" maxlength="2000" required placeholder="Describe what Muse should review or do."></textarea>
 <button id="send" type="submit">Send request</button>
@@ -42,7 +45,11 @@
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-let pending=null, busy=false;
+let pending=null, busy=false, remembered=false;
+function canAuth(){return remembered||!!$("token").value}
+function authHeaders(){return {"Content-Type":"application/json",...($("token").value?{"Authorization":"Bearer "+$("token").value}:{})}}
+function pairingState(ok,expires){remembered=ok; $("token").required=!ok; $("token").disabled=ok; $("remember").hidden=ok; $("forget").hidden=!ok; if(ok){$("token").value="";$("pairStatus").textContent="Browser remembered until "+new Date(expires*1000).toLocaleString()+". You can revoke it at any time."}else{$("pairStatus").textContent="Not remembered. Pair using your token."}}
+async function checkRemembered(){try{const r=await fetch("/skydive/session",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:"{}"});const j=await r.json();pairingState(r.ok&&j.remembered===true,j.expires);return remembered}catch(_){pairingState(false);return false}}
 function controls(){
   $("send").disabled=busy||!!pending;
   $("retry").disabled=busy; $("retry").hidden=!pending;
@@ -52,16 +59,17 @@ function controls(){
 function newId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("")}
 async function submit(){
   if(busy||!pending)return;
-  if(!$("token").value){$("receipt").textContent="Enter the existing pairing token.";return}
+  if(!canAuth()){$("receipt").textContent="Enter the existing pairing token.";return}
   busy=true; controls();
   $("receipt").textContent="Sending request "+pending.id+"…";
   const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
   try{
     const r=await fetch("/skydive/command",{
-      method:"POST",credentials:"omit",cache:"no-store",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:authHeaders(),
       body:JSON.stringify(pending),signal:controller.signal});
     const j=await r.json();
+    if(r.status===401&&remembered)pairingState(false);
     if(r.ok&&j.ok===true&&["queued","published"].includes(j.status)&&j.id===pending.id){
       $("receipt").textContent=j.status.toUpperCase()+" · "+j.id+(j.bus_id?" · "+j.bus_id:"")+(j.duplicate?" · existing receipt":"")+" · awaiting Muse";
       $("lookupId").value=j.id;
@@ -86,17 +94,18 @@ $("discard").addEventListener("click",()=>{
 $("check").addEventListener("click", async()=>{
   if(busy)return;
   const id=$("lookupId").value.trim();
-  if(!/^[a-f0-9]{32}$/.test(id)||!$("token").value){
+  if(!/^[a-f0-9]{32}$/.test(id)||!canAuth()){
     $("receipt").textContent="Enter a request ID and the existing pairing token.";return;
   }
   busy=true;controls();
   const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
   try {
     const r=await fetch("/skydive/receipt",{
-      method:"POST",credentials:"omit",cache:"no-store",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:authHeaders(),
       body:JSON.stringify({id}),signal:controller.signal});
     const j=await r.json();
+    if(r.status===401&&remembered)pairingState(false);
     if(r.ok&&j.ok&&j.id===id&&["queued","published","received","declined"].includes(j.status)){
       $("receipt").textContent=j.status.toUpperCase()+" · "+id+(j.ts?" · "+j.ts:"")+
         (["queued","published"].includes(j.status)?" · awaiting Muse":j.receipt_source==="signed_muse"?" · signed Muse acknowledgment; not execution":" · local acknowledgment only; not execution");
@@ -105,14 +114,15 @@ $("check").addEventListener("click", async()=>{
   finally{clearTimeout(timer);busy=false;controls()}
 });
 async function refreshMessages(){
-  if(!$("token").value || document.hidden)return;
+  if(!canAuth() || document.hidden)return;
   $("refreshMessages").disabled=true;
   try{
     const r=await fetch("/skydive/messages",{
-      method:"POST",credentials:"omit",cache:"no-store",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:authHeaders(),
       body:"{}"});
     const j=await r.json();
+    if(r.status===401&&remembered)pairingState(false);
     if(!r.ok||!j.ok){$("messageStatus").textContent="Not verified: "+(j.error||"unexpected response");return}
     $("messages").replaceChildren();
     $("messageStatus").textContent=j.status==="ok" ? j.messages.length+" direct Muse messages" : "Hub "+j.status;
@@ -128,6 +138,28 @@ async function refreshMessages(){
   finally{$("refreshMessages").disabled=false}
 }
 $("refreshMessages").addEventListener("click",refreshMessages);
+$("remember").addEventListener("click",async()=>{
+  if(!$("token").value){$("pairStatus").textContent="Paste the existing pairing token first.";return}
+  $("remember").disabled=true;
+  try{
+    const r=await fetch("/skydive/pair",{method:"POST",credentials:"same-origin",cache:"no-store",headers:authHeaders(),body:"{}"});
+    const j=await r.json();
+    if(!r.ok||!j.ok){$("pairStatus").textContent=j.error||"Pairing failed";return}
+    if(await checkRemembered())refreshMessages();
+    else $("pairStatus").textContent="Browser did not accept the secure cookie; token pairing is still available.";
+  }catch(_){$("pairStatus").textContent="Could not remember browser."}
+  finally{$("remember").disabled=false}
+});
+$("forget").addEventListener("click",async()=>{
+  try{
+    const r=await fetch("/skydive/forget",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:"{}"});
+    const j=await r.json();
+    pairingState(false); $("token").value="";
+    $("messages").replaceChildren(); $("messageStatus").textContent="Pair locally, then refresh.";
+    if(!r.ok||!j.ok)$("pairStatus").textContent="Browser cookie cleared; server revocation not verified.";
+  }catch(_){$("pairStatus").textContent="Could not revoke this browser; try again."}
+});
+checkRemembered().then(ok=>{if(ok)refreshMessages()});
 setInterval(()=>{if($("autoRefresh").checked&&!$("refreshMessages").disabled)refreshMessages()},30000);
 controls();
 </script></body></html>
