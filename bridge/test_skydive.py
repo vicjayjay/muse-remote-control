@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,8 @@ class SkydiveTests(unittest.TestCase):
     def start(self, token):
         env = {**os.environ, "MUSE_REMOTE_HOME": str(self.home),
                "MUSE_REMOTE_PORT": str(self.port), "MUSE_REMOTE_BIND": "127.0.0.1",
-               "MUSE_REMOTE_TOKEN": token, "MUSE_REMOTE_TRANSCRIBE_CMD": ""}
+               "MUSE_REMOTE_TOKEN": token, "MUSE_REMOTE_TRANSCRIBE_CMD": "",
+               "MUSE_REMOTE_SWARMBUS_DIR": str(self.home / "hub")}
         self.proc = subprocess.Popen([sys.executable, str(HERE / "bridge.py")],
                                      env=env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
@@ -172,6 +174,43 @@ class SkydiveTests(unittest.TestCase):
             finally:
                 await client.close()
         asyncio.run(run())
+
+    def test_incoming_messages_scope_and_auth(self):
+        hub = self.home / "hub"
+        hub.mkdir()
+        one = "swarmbus-1000-muse-skydive"
+        (hub / (one + ".json")).write_text(json.dumps({"id": one,
+            "from": "muse", "to": "skydive", "subject": "Synthetic welcome", "body": "Fixture"}))
+        (hub / "swarmbus-1001-muse-dot.json").write_text(
+            json.dumps({"from": "muse", "to": "dot", "body": "private other seat"}))
+        (hub / "swarmbus-1002-muse-skydive.json").write_text(
+            json.dumps({"from": "other", "to": "skydive", "body": "wrong sender"}))
+        self.assertEqual(self.request({}, token=None, route="/skydive/messages")[0], 401)
+        code, result = self.request({}, route="/skydive/messages")
+        self.assertEqual(code, 200)
+        message, = result["messages"]
+        self.assertEqual(message["id"], one)
+        self.assertEqual(message["signature"], "unsigned")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH not installed")
+    def test_muse_signature_fixture(self):
+        hub = self.home / "hub"
+        keys = hub / "keys"
+        keys.mkdir(parents=True)
+        fixture_key = self.home / "fixture-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f",
+                        str(fixture_key)], check=True, capture_output=True)
+        shutil.copyfile(str(fixture_key) + ".pub", keys / "muse.pub")
+        name = "swarmbus-2000-muse-skydive"
+        path = hub / (name + ".json")
+        path.write_text(json.dumps({"id": name, "from": "muse", "to": "skydive",
+                                    "subject": "synthetic", "body": "original"}))
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(fixture_key),
+                        "-n", "swarmbus", str(path)], check=True, capture_output=True)
+        self.assertEqual(self.request({}, route="/skydive/messages")[1]["messages"][0]["signature"], "verified")
+        path.write_text(json.dumps({"id": name, "from": "muse", "to": "skydive",
+                                    "subject": "synthetic", "body": "changed"}))
+        self.assertEqual(self.request({}, route="/skydive/messages")[1]["messages"][0]["signature"], "invalid")
 
     def test_unpaired_ws_no_command(self):
         async def run():
