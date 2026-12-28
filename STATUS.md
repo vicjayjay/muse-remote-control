@@ -110,3 +110,12 @@ As of 2026-12-07. This file is the honest ledger; the demo output
   scheduled job, broker operation, or external service was performed.
 
 - Read-only incoming-message view tested using unsigned and signed fixture files, strict direct-recipient filtering and tampered-message rejection. Actual laptop integration and real receiver acknowledgement need separate evidence.
+
+## Direct Skydive outbound (review branch, 2026-12-28)
+
+- Explicit paired requests can publish a signed, idempotent SwarmBus
+  envelope to the pre-existing local hub. No command execution,
+  public relay, new network listener or automatic approval.
+- Cloud fixture tests: 15 passed, 1 Windows DPAPI fixture skipped as
+  expected; 23 existing demo checks passed. Windows direct fixture and
+  real recipient acknowledgement are separate acceptance steps.
