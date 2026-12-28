@@ -98,6 +98,46 @@ wiring drawings, and a script that checks every drawn wire against
 the firmware's pin constants). The hardware order is parked on our
 side until it isn't; everything else here runs today.
 
+## Skydive on the same laptop
+
+Use the existing bridge, not GitHub Issues, GitHub Actions, a public server,
+or a new command executor.
+
+1. Run the reviewed bridge checkout on the laptop that hosts the Muse inbox.
+   Keep the existing data directory (`MUSE_REMOTE_HOME`) and pairing token
+   (`MUSE_REMOTE_TOKEN`) available to the bridge. If the token is absent,
+   the Skydive endpoint refuses requests. Do not put a credential in source,
+   URLs, chat, or logs.
+2. In the laptop browser, open **http://127.0.0.1:8765/skydive** (use the
+   configured port if different). Enter the existing token on the laptop
+   and send a text request. Skydive can operate this page through its
+   normal screen controls. This route is intentionally loopback-only;
+   it is not a remotely accessible web hook.
+3. A successful reply contains an exact request ID and **QUEUED**. This
+   confirms the request is in the bridge inbox, not that Muse read it.
+   Disconnects never trigger an automatic resend; retry the same ID
+   explicitly (the bridge checks persisted IDs, including after restart).
+4. The existing local Muse consumer can list unacknowledged requests with
+   `python bridge/ctl.py skydive-pending`. After Muse actually reads the
+   named request, it may record an explicit acknowledgement using
+   `python bridge/ctl.py skydive-receipt <request-id> received` (or
+   `declined`). The page's **Check Muse receipt** button reads that
+   separate receipt. Keep a single local Muse-side receipt writer; an
+   acknowledgement is not completion, approval, or authorization.
+5. Before using real requests, send one harmless status-only request on
+   the local laptop and match the browser request ID, inbox record and
+   separate Muse receipt. Verify a retry does not add a second record.
+   If the laptop consumer is not installed/running or not reading the
+   same directory, stop at QUEUED rather than claiming delivery.
+
+Skydive requests enter the existing JSONL inbox as `kind: command`,
+`source: skydive`, `requires_owner_approval: true`. They are **text requests
+for Muse to evaluate**, never shell input or approval actions. No automatic
+CLI invocation, broker action, change, deployment, or credential creation
+is implemented. Existing authorization and hold rules remain in force.
+The local test uses a temporary home directory, fixture pairing token and
+no real Muse: `python bridge/test_skydive.py`.
+
 ## Access: your network, no cloud
 
 By default everything lives on your own network: clients reach the bridge
