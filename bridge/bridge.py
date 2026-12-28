@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wsproto  # noqa: E402
 import swarmbus_view  # noqa: E402
 import swarmbus_outbound  # noqa: E402
+from browser_sessions import BrowserSessions, TTL  # noqa: E402
 
 VERSION = "muse-remote-bridge/0.1.0"
 STATES = ("idle", "working", "waiting", "done", "error")
@@ -189,6 +190,7 @@ class Bridge:
         self.session = Session()
         self.devices = set()
         self._state_mtime = None
+        self.browser_sessions = BrowserSessions(HOME, TOKEN)
 
     # -- plumbing ---------------------------------------------------------
     def log(self, msg: str):
@@ -436,19 +438,22 @@ class Bridge:
             f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         await writer.drain()
 
-    async def skydive_command(self, headers, body, writer, receipt_only=False, messages_only=False):
+    async def skydive_command(self, headers, body, writer, receipt_only=False, messages_only=False, session_action=None):
         # A request is only a mailbox record. It is not a shell command,
         # an approval, or evidence of Muse's receipt/execution.
-        async def reply(status, result):
+        async def reply(status, result, cookie=None):
             return await self._http_reply(
-                writer, status, json.dumps(result).encode(), "application/json")
+                writer, status, json.dumps(result).encode(), "application/json",
+                set_cookie=cookie)
 
         if not local_origin(headers, writer, require_origin=True):
             return await reply(403, {"ok": False, "error": "local origin required"})
         if not TOKEN:
             return await reply(503, {"ok": False, "error": "bridge pairing not configured"})
         authorization = headers.get("authorization", "")
-        if not authorization.startswith("Bearer ") or not token_matches(authorization[7:]):
+        token_ok = authorization.startswith("Bearer ") and token_matches(authorization[7:])
+        remembered = self.browser_sessions.valid(headers)
+        if session_action not in ("session", "forget") and not token_ok and not remembered:
             return await reply(401, {"ok": False, "error": "pairing required"})
         if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             return await reply(400, {"ok": False, "error": "JSON required"})
@@ -456,6 +461,29 @@ class Bridge:
             data = json.loads(body)
         except (ValueError, UnicodeError):
             data = None
+        if session_action:
+            if not isinstance(data, dict) or data:
+                return await reply(400, {"ok": False, "error": "empty JSON object required"})
+            if session_action == "session":
+                return await reply(200, {"ok": True, "remembered": bool(remembered),
+                                         "expires": int(remembered) if remembered else None})
+            if session_action == "pair":
+                # A remembered cookie cannot mint another remembered cookie.
+                if not token_ok:
+                    return await reply(401, {"ok": False, "error": "pairing token required"})
+                try:
+                    value, expiry = self.browser_sessions.remember(headers)
+                except (OSError, ValueError, TypeError):
+                    return await reply(503, {"ok": False, "error": "remember session not saved"})
+                return await reply(200, {"ok": True, "remembered": True, "expires": expiry},
+                                   self.browser_sessions.header(value, TTL))
+            if session_action == "forget":
+                try:
+                    self.browser_sessions.forget(headers)
+                except (OSError, ValueError, TypeError):
+                    return await reply(503, {"ok": False, "error": "session revocation not verified"},
+                                       self.browser_sessions.header())
+                return await reply(200, {"ok": True, "remembered": False}, self.browser_sessions.header())
         if messages_only:
             if not isinstance(data, dict) or data:
                 return await reply(400, {"ok": False, "error": "empty JSON object required"})
@@ -568,6 +596,9 @@ class Bridge:
                 return await self._http_reply(writer, 403, b"local access only", "text/plain")
             payload = SKYDIVE_PAGE.read_bytes()
             ctype = "text/html; charset=utf-8"
+        elif method == "POST" and path in ("/skydive/pair", "/skydive/session", "/skydive/forget"):
+            return await self.skydive_command(headers, body, writer,
+                                              session_action=path.rsplit("/", 1)[1])
         elif method == "POST" and path in ("/skydive/command", "/skydive/receipt", "/skydive/messages"):
             return await self.skydive_command(headers, body, writer,
                                               receipt_only=path.endswith("/receipt"),
@@ -611,7 +642,7 @@ class Bridge:
                                           "text/plain")
         await self._http_reply(writer, 200, payload, ctype)
 
-    async def _http_reply(self, writer, status, payload, ctype):
+    async def _http_reply(self, writer, status, payload, ctype, set_cookie=None):
         reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized",
                   403: "Forbidden", 404: "Not Found", 409: "Conflict",
                   503: "Service Unavailable"}[status]
@@ -622,7 +653,8 @@ class Bridge:
             "Cache-Control: no-store\r\n"
             "X-Content-Type-Options: nosniff\r\n"
             "X-Frame-Options: DENY\r\n"
-            "Connection: close\r\n\r\n").encode() + payload)
+            + (f"Set-Cookie: {set_cookie}\r\n" if set_cookie else "")
+            + "Connection: close\r\n\r\n").encode() + payload)
         await writer.drain()
 
     async def _ws_loop(self, reader, writer):
