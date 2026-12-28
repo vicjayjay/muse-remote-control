@@ -102,9 +102,11 @@ As of 2026-12-07. This file is the honest ledger; the demo output
 - Loopback browser request form, existing-token pairing, durable queue
   receipt, explicit same-ID retry across restart, and separate local Muse
   receipt; no command executor or external relay.
-- `python bridge/test_skydive.py`: 11 isolated tests passed; fixture token,
+- `python bridge/test_skydive.py`: 13 isolated tests passed; fixture token,
   temporary directory, no real Muse or laptop; existing demo also passed.
 - Actual laptop checkout, pairing, service process, Muse consumer and
   correlated real-laptop status-only receipt: **not verified**. Do not
   claim the laptop is connected from the scratch tests. No deployment,
   scheduled job, broker operation, or external service was performed.
+
+- Read-only incoming-message view tested using unsigned and signed fixture files, strict direct-recipient filtering and tampered-message rejection. Actual laptop integration and real receiver acknowledgement need separate evidence.
