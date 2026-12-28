@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Skydive · Send a request to Muse</title>
+<style>
+  :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101522;color:#eaf0ff}
+  main{max-width:650px;margin:4rem auto;padding:1.5rem;background:#1b2437;border:1px solid #354665;border-radius:16px}
+  label{display:block;font-weight:bold;margin:1rem 0 .4rem}
+  textarea,input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #55698e;border-radius:8px;background:#111a2a;color:#fff;font:inherit}
+  textarea{resize:vertical;min-height:110px}
+  button{font:inherit;padding:12px 18px;border-radius:9px;border:0;background:#7aabff;color:#102140;font-weight:bold;margin-top:1rem}
+  button:disabled{opacity:.55} .small{font-size:.9rem;color:#b8c6de}
+  output{display:block;margin-top:1.25rem;padding:12px;background:#111a2a;border-radius:8px;overflow-wrap:anywhere}
+</style></head>
+<body><main>
+<h1>Send a request to Muse</h1>
+<p>Skydive uses the existing laptop bridge. A queue receipt means the request is stored, not that Muse accepted or completed it.</p>
+<form id="request">
+<label for="token">Existing bridge pairing token</label>
+<input id="token" type="password" autocomplete="off" required>
+<p class="small">Enter on this laptop. The page never stores the token or includes it in the request record.</p>
+<label for="text">Request for Muse</label>
+<textarea id="text" maxlength="2000" required placeholder="Describe what Muse should review or do."></textarea>
+<button id="send" type="submit">Send request</button>
+<button id="retry" type="button" hidden>Retry same request ID</button>
+<button id="discard" type="button" hidden>Discard pending request</button>
+</form>
+<output id="receipt" role="status" aria-live="polite">Nothing sent.</output>
+<label for="lookupId">Check a request by ID</label>
+<input id="lookupId" autocomplete="off" placeholder="32-character request ID">
+<button id="check" type="button">Check Muse receipt</button>
+<p class="small">Requests are not approvals. No action, deployment, live trading or shell execution is performed by this page. If the bridge is unavailable, nothing sends automatically.</p>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let pending=null, busy=false;
+function controls(){
+  $("send").disabled=busy||!!pending;
+  $("retry").disabled=busy; $("retry").hidden=!pending;
+  $("discard").disabled=busy; $("discard").hidden=!pending;
+  $("text").readOnly=!!pending;
+}
+function newId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("")}
+async function submit(){
+  if(busy||!pending)return;
+  if(!$("token").value){$("receipt").textContent="Enter the existing pairing token.";return}
+  busy=true; controls();
+  $("receipt").textContent="Sending request "+pending.id+"…";
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
+  try{
+    const r=await fetch("/skydive/command",{
+      method:"POST",credentials:"omit",cache:"no-store",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      body:JSON.stringify(pending),signal:controller.signal});
+    const j=await r.json();
+    if(r.ok&&j.ok===true&&j.status==="queued"&&j.id===pending.id){
+      $("receipt").textContent="QUEUED · "+j.id+(j.duplicate?" · existing receipt":"")+" · awaiting Muse";
+      $("lookupId").value=j.id;
+      pending=null; $("text").value="";
+    }else{
+      $("receipt").textContent="Not confirmed: "+(j.error||"unexpected response")+". Retry only the same request ID.";
+    }
+  }catch(_){$("receipt").textContent="Receipt unknown. Retry the same request ID; no automatic resend."}
+  finally{clearTimeout(timer);busy=false;controls()}
+}
+$("request").addEventListener("submit",e=>{
+  e.preventDefault(); if(busy||pending)return;
+  const text=$("text").value.trim(); if(!text)return;
+  pending={id:newId(),text}; controls(); submit();
+});
+$("retry").addEventListener("click",submit);
+$("discard").addEventListener("click",()=>{
+  if(busy)return;
+  pending=null; controls();
+  $("receipt").textContent="Pending retry discarded locally; previously queued requests are not cancelled.";
+});
+$("check").addEventListener("click", async()=>{
+  if(busy)return;
+  const id=$("lookupId").value.trim();
+  if(!/^[a-f0-9]{32}$/.test(id)||!$("token").value){
+    $("receipt").textContent="Enter a request ID and the existing pairing token.";return;
+  }
+  busy=true;controls();
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
+  try {
+    const r=await fetch("/skydive/receipt",{
+      method:"POST",credentials:"omit",cache:"no-store",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
+      body:JSON.stringify({id}),signal:controller.signal});
+    const j=await r.json();
+    if(r.ok&&j.ok&&j.id===id&&["queued","received","declined"].includes(j.status)){
+      $("receipt").textContent=j.status.toUpperCase()+" · "+id+(j.ts?" · "+j.ts:"")+
+        (j.status==="queued"?" · awaiting Muse":" · local acknowledgement only; not execution");
+    }else $("receipt").textContent="Receipt unknown: "+(j.error||"unexpected response");
+  }catch(_){$("receipt").textContent="Receipt unknown; no request was resent."}
+  finally{clearTimeout(timer);busy=false;controls()}
+});
+controls();
+</script></body></html>
