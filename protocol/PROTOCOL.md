@@ -301,7 +301,10 @@ automatic execution is added.
 |---|---|
 | `GET /skydive` | Local browser form; contains no private inbox data. |
 | `POST /skydive/command` | Requires local peer, exact local Host/Origin, JSON, and existing `MUSE_REMOTE_TOKEN` in `Authorization: Bearer …`. Body is exactly `{"id":"<32 lowercase hex characters>","text":"<1–2000 characters>"}`. |
+| `POST /skydive/messages` | Same authentication; body is `{}`. Reads only direct Muse-to-Skydive files from the configured local SwarmBus folder, with verified/unsigned/invalid/unverified signature labels. |
 | `POST /skydive/receipt` | Same authentication; body is exactly `{"id":"<request-id>"}`. Returns queued, received, or declined, never an execution/approval claim. |
+
+The inbound view uses the pre-existing local synced folder (`MUSE_REMOTE_SWARMBUS_DIR`), not an external endpoint. It does not dispatch outbound requests to SwarmBus or treat incoming text as instructions.
 
 The command path appends to the existing `inbox.jsonl`, with the same
 `command` kind, plus `source: skydive` and `requires_owner_approval: true`.
