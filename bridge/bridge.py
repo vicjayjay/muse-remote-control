@@ -33,6 +33,9 @@ Configuration (environment):
 import asyncio
 import base64
 import json
+import hmac
+import ipaddress
+import re
 import os
 import sys
 import time
@@ -43,6 +46,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wsproto  # noqa: E402
+import swarmbus_view  # noqa: E402
+import swarmbus_outbound  # noqa: E402
+from browser_sessions import BrowserSessions, TTL  # noqa: E402
 
 VERSION = "muse-remote-bridge/0.1.0"
 STATES = ("idle", "working", "waiting", "done", "error")
@@ -60,6 +66,38 @@ BIND = os.environ.get("MUSE_REMOTE_BIND", "0.0.0.0")
 TOKEN = os.environ.get("MUSE_REMOTE_TOKEN", "")
 TRANSCRIBE_CMD = os.environ.get("MUSE_REMOTE_TRANSCRIBE_CMD", "")
 WEB_PAGE = Path(__file__).resolve().parent / "web" / "index.html"
+SKYDIVE_PAGE = WEB_PAGE.with_name("skydive.html")
+SWARMBUS_DIR = os.environ.get("MUSE_REMOTE_SWARMBUS_DIR", "")
+SKYDIVE_DIRECT = os.environ.get("MUSE_REMOTE_SKYDIVE_DIRECT", "") == "1"
+SKYDIVE_KEY = HOME / "skydive-signing.dpapi"
+MAX_SKYDIVE_TEXT = 2000
+MAX_HTTP_BODY = 16384
+SKYDIVE_ID = re.compile(r"[a-f0-9]{32}")
+
+
+def token_matches(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return hmac.compare_digest(value.encode("utf-8"), TOKEN.encode("utf-8"))
+    except UnicodeError:
+        return False
+
+
+def local_origin(headers, writer, require_origin=False):
+    """Only an actual loopback HTTP client with an exact local host/origin."""
+    peer = writer.get_extra_info("peername")
+    try:
+        if not peer or not ipaddress.ip_address(peer[0]).is_loopback:
+            return False
+    except ValueError:
+        return False
+    host = headers.get("host", "").lower()
+    if host not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}:
+        return False
+    origin = headers.get("origin")
+    return ((not require_origin and origin is None)
+            or origin == f"http://{host}")
 
 
 def now_iso() -> str:
@@ -152,15 +190,19 @@ class Bridge:
         self.session = Session()
         self.devices = set()
         self._state_mtime = None
+        self.browser_sessions = BrowserSessions(HOME, TOKEN)
 
     # -- plumbing ---------------------------------------------------------
     def log(self, msg: str):
         print(f"[bridge {now_iso()}] {msg}", flush=True)
 
-    def inbox(self, record: dict):
+    def inbox(self, record: dict, durable=False):
         HOME.mkdir(parents=True, exist_ok=True)
-        with open(HOME / "inbox.jsonl", "a") as fh:
+        with open(HOME / "inbox.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
+            if durable:
+                fh.flush()
+                os.fsync(fh.fileno())
 
     async def broadcast(self, msgs):
         for msg in msgs:
@@ -228,7 +270,9 @@ class Bridge:
 
     # -- device message handling -------------------------------------------
     async def on_hello(self, dev: Device, msg: dict):
-        if TOKEN and msg.get("token") != TOKEN:
+        if TOKEN and not token_matches(msg.get("token")):
+            self.devices.discard(dev)
+            dev.capture = None
             await dev.send_json({"v": 1, "type": "ack", "id": "hello",
                                  "ok": False, "detail": "bad token"})
             self.log(f"rejected hello from {msg.get('device_id')} (bad token)")
@@ -272,10 +316,17 @@ class Bridge:
         self.log(f"voice from {dev.name}: {len(data)} B -> {detail}")
 
     async def on_message(self, dev: Device, msg: dict):
+        if not isinstance(msg, dict):
+            return
         mtype = msg.get("type")
         if mtype == "hello":
             await self.on_hello(dev, msg)
-        elif mtype == "ptt_start":
+            return
+        if dev not in self.devices:
+            await dev.send_json({"v": 1, "type": "ack", "id": msg.get("id"),
+                                 "ok": False, "detail": "hello required"})
+            return
+        if mtype == "ptt_start":
             dev.capture = {"id": str(msg.get("id", "")),
                            "format": str(msg.get("format", "pcm16")),
                            "chunks": [], "bytes": 0}
@@ -336,8 +387,8 @@ class Bridge:
                 await self._upgrade(reader, writer, headers)
                 await self._ws_loop(reader, writer)
             else:
-                await self._http(method, path, body, writer)
-        except (ConnectionError, asyncio.IncompleteReadError):
+                await self._http(method, path, headers, body, writer)
+        except (ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
             self.devices = {d for d in self.devices if d.writer is not writer}
@@ -367,9 +418,14 @@ class Bridge:
                 key, value = line.decode("latin-1").split(":", 1)
                 headers[key.strip().lower()] = value.strip()
         body = b""
-        length = int(headers.get("content-length", "0") or "0")
+        try:
+            length = int(headers.get("content-length", "0") or "0")
+        except ValueError:
+            return None
+        if not 0 <= length <= MAX_HTTP_BODY:
+            return None
         if length:
-            body = await reader.readexactly(length)
+            body = await asyncio.wait_for(reader.readexactly(length), timeout=15)
         return method, path, headers, body
 
     async def _upgrade(self, reader, writer, headers):
@@ -382,8 +438,172 @@ class Bridge:
             f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         await writer.drain()
 
-    async def _http(self, method, path, body, writer):
-        if method == "GET" and path in ("/", "/index.html"):
+    async def skydive_command(self, headers, body, writer, receipt_only=False, messages_only=False, session_action=None):
+        # A request is only a mailbox record. It is not a shell command,
+        # an approval, or evidence of Muse's receipt/execution.
+        async def reply(status, result, cookie=None):
+            return await self._http_reply(
+                writer, status, json.dumps(result).encode(), "application/json",
+                set_cookie=cookie)
+
+        if not local_origin(headers, writer, require_origin=True):
+            return await reply(403, {"ok": False, "error": "local origin required"})
+        if not TOKEN:
+            return await reply(503, {"ok": False, "error": "bridge pairing not configured"})
+        authorization = headers.get("authorization", "")
+        token_ok = authorization.startswith("Bearer ") and token_matches(authorization[7:])
+        remembered = self.browser_sessions.valid(headers)
+        if session_action not in ("session", "forget") and not token_ok and not remembered:
+            return await reply(401, {"ok": False, "error": "pairing required"})
+        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return await reply(400, {"ok": False, "error": "JSON required"})
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            data = None
+        if session_action:
+            if not isinstance(data, dict) or data:
+                return await reply(400, {"ok": False, "error": "empty JSON object required"})
+            if session_action == "session":
+                return await reply(200, {"ok": True, "remembered": bool(remembered),
+                                         "expires": int(remembered) if remembered else None})
+            if session_action == "pair":
+                # A remembered cookie cannot mint another remembered cookie.
+                if not token_ok:
+                    return await reply(401, {"ok": False, "error": "pairing token required"})
+                try:
+                    value, expiry = self.browser_sessions.remember(headers)
+                except (OSError, ValueError, TypeError):
+                    return await reply(503, {"ok": False, "error": "remember session not saved"})
+                return await reply(200, {"ok": True, "remembered": True, "expires": expiry},
+                                   self.browser_sessions.header(value, TTL))
+            if session_action == "forget":
+                try:
+                    self.browser_sessions.forget(headers)
+                except (OSError, ValueError, TypeError):
+                    return await reply(503, {"ok": False, "error": "session revocation not verified"},
+                                       self.browser_sessions.header())
+                return await reply(200, {"ok": True, "remembered": False}, self.browser_sessions.header())
+        if messages_only:
+            if not isinstance(data, dict) or data:
+                return await reply(400, {"ok": False, "error": "empty JSON object required"})
+            result = await asyncio.to_thread(swarmbus_view.latest_messages, SWARMBUS_DIR)
+            return await reply(200, {"ok": True, **result})
+        if receipt_only:
+            if not isinstance(data, dict) or set(data) != {"id"}:
+                return await reply(400, {"ok": False, "error": "id required"})
+            ident = data["id"]
+            if not isinstance(ident, str) or not SKYDIVE_ID.fullmatch(ident):
+                return await reply(400, {"ok": False, "error": "invalid request id"})
+            try:
+                inbox = HOME / "inbox.jsonl"
+                found = None
+                if inbox.exists():
+                    with inbox.open(encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                old = json.loads(line)
+                                if old.get("source") == "skydive" and old.get("id") == ident:
+                                    found = old
+                                    break
+                if not found:
+                    return await reply(404, {"ok": False, "error": "request not found"})
+                result = {"ok": True, "id": ident, "status": "queued"}
+                if found.get("bus_id"):
+                    result["bus_id"] = found["bus_id"]
+                    try:
+                        if swarmbus_outbound.already_published(SWARMBUS_DIR, SKYDIVE_KEY, found):
+                            result["status"] = "published"
+                    except Exception:
+                        # No external/secret detail in a response.
+                        result["publication_unverified"] = True
+                # A verified Muse message must explicitly acknowledge this
+                # exact request ID; it is never turned into an approval.
+                incoming = await asyncio.to_thread(swarmbus_view.latest_messages, SWARMBUS_DIR)
+                for msg in incoming.get("messages", []):
+                    body_text = msg.get("body", "")
+                    if (msg.get("signature") in ("verified", "verified_legacy")
+                            and re.search(r"(?<![a-f0-9])" + ident + r"(?![a-f0-9])", body_text, re.I)
+                            and (msg.get("type") in ("ack", "acknowledgment")
+                                 or body_text.lstrip().lower().startswith(("acknowledged:", "received:", "declined:")))):
+                        result.update(status="declined" if body_text.lstrip().lower().startswith("declined:") else "received",
+                                      receipt_source="signed_muse", receipt_id=msg["id"], ts=msg.get("ts"))
+                        return await reply(200, result)
+                receipts = HOME / "skydive-receipts.jsonl"
+                if receipts.exists() and not found.get('bus_id'):
+                    with receipts.open(encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                item = json.loads(line)
+                                if item.get("id") == ident and item.get("status") in ("received", "declined"):
+                                    result.update(status=item["status"], ts=item.get("ts"), receipt_source="local_operator")
+                return await reply(200, result)
+            except (OSError, ValueError, AttributeError):
+                return await reply(503, {"ok": False, "error": "receipt not verified"})
+        if not isinstance(data, dict) or set(data) != {"id", "text"}:
+            return await reply(400, {"ok": False, "error": "id and text required"})
+        ident, text = data["id"], data["text"]
+        if not isinstance(ident, str) or not SKYDIVE_ID.fullmatch(ident):
+            return await reply(400, {"ok": False, "error": "invalid request id"})
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_SKYDIVE_TEXT:
+            return await reply(400, {"ok": False, "error": "invalid command text"})
+        text = text.strip()
+        record = {"kind": "command", "device": "skydive", "source": "skydive",
+                  "id": ident, "ts": now_iso(), "text": text,
+                  "requires_owner_approval": True}
+        # One bridge process owns the inbox. No await during queue/publish.
+        # Old records without a bus ID remain queue-only; never retro-send.
+        duplicate = False
+        try:
+            inbox = HOME / "inbox.jsonl"
+            records = []
+            if inbox.exists():
+                with inbox.open(encoding="utf-8") as fh:
+                    records = [json.loads(line) for line in fh if line.strip()]
+                for old in records:
+                    if old.get("source") == "skydive" and old.get("id") == ident:
+                        if old.get("text") != text:
+                            return await reply(409, {"ok": False, "error": "request id conflict"})
+                        record, duplicate = old, True
+                        break
+            if not duplicate:
+                if SKYDIVE_DIRECT:
+                    if not SWARMBUS_DIR or not Path(SWARMBUS_DIR).is_dir():
+                        return await reply(503, {"ok": False, "error": "direct hub unavailable"})
+                    record["bus_id"] = swarmbus_outbound.allocate_id(Path(SWARMBUS_DIR), records)
+                self.inbox(record, durable=True)
+        except (OSError, ValueError, AttributeError):
+            return await reply(503, {"ok": False, "error": "inbox not verified; retry same id"})
+        result = {"ok": True, "id": ident, "status": "queued", "duplicate": duplicate}
+        if record.get("bus_id"):
+            result["bus_id"] = record["bus_id"]
+            if not SKYDIVE_DIRECT:
+                return await reply(503, {"ok": False, "error": "direct publishing disabled; retry same id"})
+            try:
+                result["status"] = swarmbus_outbound.publish(SWARMBUS_DIR, SKYDIVE_KEY, record)
+            except Exception:
+                # Safe retry preserves the local ID and pinned envelope.
+                return await reply(503, {"ok": False, "id": ident, "status": "queued",
+                                         "error": "local queue stored; hub publish unverified, retry same id"})
+        if not duplicate:
+            event = self.session.add_event("command", "skydive", text)
+            await self.broadcast([{"v": 1, "type": "event", "event": event}])
+        return await reply(200, result)
+
+    async def _http(self, method, path, headers, body, writer):
+        if method == "GET" and path == "/skydive":
+            if not local_origin(headers, writer):
+                return await self._http_reply(writer, 403, b"local access only", "text/plain")
+            payload = SKYDIVE_PAGE.read_bytes()
+            ctype = "text/html; charset=utf-8"
+        elif method == "POST" and path in ("/skydive/pair", "/skydive/session", "/skydive/forget"):
+            return await self.skydive_command(headers, body, writer,
+                                              session_action=path.rsplit("/", 1)[1])
+        elif method == "POST" and path in ("/skydive/command", "/skydive/receipt", "/skydive/messages"):
+            return await self.skydive_command(headers, body, writer,
+                                              receipt_only=path.endswith("/receipt"),
+                                              messages_only=path.endswith("/messages"))
+        elif method == "GET" and path in ("/", "/index.html"):
             payload = WEB_PAGE.read_bytes()
             ctype = "text/html; charset=utf-8"
         elif method == "GET" and path == "/healthz":
@@ -395,6 +615,10 @@ class Bridge:
                  "text": self.session.text}).encode()
             ctype = "application/json"
         elif method == "POST" and path == "/state":
+            authorization = headers.get("authorization", "")
+            if TOKEN and (not authorization.startswith("Bearer ")
+                          or not token_matches(authorization[7:])):
+                return await self._http_reply(writer, 401, b'{"ok": false}', "application/json")
             try:
                 data = json.loads(body or b"{}")
             except ValueError:
@@ -418,13 +642,19 @@ class Bridge:
                                           "text/plain")
         await self._http_reply(writer, 200, payload, ctype)
 
-    async def _http_reply(self, writer, status, payload, ctype):
-        reason = {200: "OK", 400: "Bad Request", 404: "Not Found"}[status]
+    async def _http_reply(self, writer, status, payload, ctype, set_cookie=None):
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized",
+                  403: "Forbidden", 404: "Not Found", 409: "Conflict",
+                  503: "Service Unavailable"}[status]
         writer.write((
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {ctype}\r\n"
             f"Content-Length: {len(payload)}\r\n"
-            "Connection: close\r\n\r\n").encode() + payload)
+            "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "X-Frame-Options: DENY\r\n"
+            + (f"Set-Cookie: {set_cookie}\r\n" if set_cookie else "")
+            + "Connection: close\r\n\r\n").encode() + payload)
         await writer.drain()
 
     async def _ws_loop(self, reader, writer):

@@ -6,7 +6,9 @@
     python3 ctl.py state done "Film assembled"
     python3 ctl.py state idle
     python3 ctl.py display "New message" "from a Marketplace buyer"
-    python3 ctl.py tail            # last records Muse received
+    python3 ctl.py tail            # last records in Muse's inbox
+    python3 ctl.py skydive-pending   # unacknowledged Skydive requests
+    python3 ctl.py skydive-receipt <id> received|declined
 
 `state` writes the bridge's state.json directly — the bridge notices within
 ~0.25 s and broadcasts to every connected client. No server round-trip, so it
@@ -18,6 +20,8 @@ Honours MUSE_REMOTE_HOME and MUSE_REMOTE_PORT like the bridge does.
 
 import json
 import os
+import re
+from datetime import datetime, timezone
 import sys
 import urllib.request
 from pathlib import Path
@@ -32,7 +36,9 @@ def _post_state(payload: dict):
     req = urllib.request.Request(
         f"http://127.0.0.1:{PORT}/state",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"}, method="POST")
+        headers={"Content-Type": "application/json", **(
+            {"Authorization": "Bearer " + os.environ["MUSE_REMOTE_TOKEN"]}
+            if os.environ.get("MUSE_REMOTE_TOKEN") else {})}, method="POST")
     with urllib.request.urlopen(req, timeout=5) as resp:
         return json.loads(resp.read())
 
@@ -82,12 +88,65 @@ def cmd_tail(_args):
     return 0
 
 
+def _records(name):
+    path = HOME / name
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def cmd_skydive_pending(_args):
+    try:
+        acknowledged = {r["id"] for r in _records("skydive-receipts.jsonl")
+                        if r.get("status") in ("received", "declined")}
+        for r in _records("inbox.jsonl"):
+            if r.get("source") == "skydive" and r.get("id") not in acknowledged:
+                print(json.dumps(r, ensure_ascii=True))
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
+        print(f"Unable to verify pending requests: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_skydive_receipt(args):
+    if len(args) != 2 or not re.fullmatch(r"[a-f0-9]{32}", args[0]) or args[1] not in ("received", "declined"):
+        print("usage: ctl.py skydive-receipt <id> received|declined", file=sys.stderr)
+        return 2
+    ident, status = args
+    try:
+        if not any(r.get("source") == "skydive" and r.get("id") == ident
+                   for r in _records("inbox.jsonl")):
+            print("Unknown Skydive request id", file=sys.stderr)
+            return 1
+        previous = [r for r in _records("skydive-receipts.jsonl") if r.get("id") == ident]
+        if previous:
+            if previous[-1].get("status") != status:
+                print("Existing receipt differs; do not overwrite it", file=sys.stderr)
+                return 1
+            print(json.dumps(previous[-1]))
+            return 0
+        record = {"id": ident, "status": status,
+                  "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        # Local Muse-side acknowledgement only, never an approval or execution.
+        with (HOME / "skydive-receipts.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        print(json.dumps(record))
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"Receipt not verified: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
         return 2
     handler = {"state": cmd_state, "display": cmd_display,
-               "tail": cmd_tail}.get(sys.argv[1])
+               "tail": cmd_tail, "skydive-pending": cmd_skydive_pending,
+               "skydive-receipt": cmd_skydive_receipt}.get(sys.argv[1])
     if handler is None:
         print(__doc__)
         return 2

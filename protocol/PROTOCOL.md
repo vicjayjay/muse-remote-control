@@ -291,6 +291,85 @@ HTTP endpoints on the same port as the WebSocket:
 | `GET /state`  | The current state as JSON. |
 | `POST /state` | Set the state: `{"state": "working", "text": "…"}`. Broadcast to all devices. An optional `"display": {"line1": "…", "line2": "…"}` is forwarded as a `display` message. |
 
+## Local Skydive HTTP extension
+
+This is a separate loopback-only UI on the same bridge; the WebSocket
+protocol and existing clients remain in place. No external relay or
+automatic execution is added.
+
+| Route | Result |
+|---|---|
+| `GET /skydive` | Local browser form; contains no private inbox data. |
+| `POST /skydive/command` | Requires local peer, exact local Host/Origin, JSON, and existing `MUSE_REMOTE_TOKEN` in `Authorization: Bearer …`. Body is exactly `{"id":"<32 lowercase hex characters>","text":"<1–2000 characters>"}`. |
+| `POST /skydive/messages` | Same authentication; body is `{}`. Reads only direct Muse-to-Skydive files from the configured local SwarmBus folder, with verified/unsigned/invalid/unverified signature labels. |
+| `POST /skydive/receipt` | Same authentication; body is exactly `{"id":"<request-id>"}`. Returns queued, received, or declined, never an execution/approval claim. |
+
+The inbound view uses the pre-existing local synced folder (`MUSE_REMOTE_SWARMBUS_DIR`), not an external endpoint. It does not dispatch outbound requests or treat incoming text as instructions.
+
+The command path appends to the existing `inbox.jsonl`, with the same
+`command` kind, plus `source: skydive` and `requires_owner_approval: true`.
+It broadcasts the normal command event to existing clients. A reply of
+`{"ok":true,"id":"…","status":"queued","duplicate":false}` is a
+queue receipt only. A repeated ID with the same text gives the existing
+receipt (`duplicate:true`); a different text with the same ID fails.
+A missing token, unknown origin, malformed request or unverifiable inbox
+fails closed. No secrets are copied to the record or saved by the page.
+No offline automatic replay: manually retry the same ID.
+
+Local Muse may inspect pending requests using `ctl.py skydive-pending`
+and write a receipt for a request it actually read via `ctl.py
+skydive-receipt <id> received|declined`. Receipts are appended to
+`skydive-receipts.jsonl`; only the local consumer creates them. Use one
+bridge writer and one local receipt writer. This protocol does not claim
+exactly-once execution or authenticate the identity of local filesystem
+writers. The bridge is still a mailbox. Do not feed request text to a
+shell or treat it as owner consent.
+
+### Remembered browser session
+
+The explicit authenticated `POST /skydive/pair` (empty JSON object and
+existing Bearer token) issues a seven-day random session cookie with
+`Secure; HttpOnly; SameSite=Strict; Path=/skydive` and no Domain.
+`POST /skydive/session` checks current remembered status; `POST /skydive/forget`
+revokes the current cookie and clears it. All require the existing exact
+local origin. Only the server's keyed digest and expiration are persisted;
+no pairing token or raw cookie is saved in the session file or JS storage.
+An expired, revoked or unverified session fails closed. The cookie is not
+approval or authority for the request text.
+
+### Opt-in direct Skydive publication
+
+With `MUSE_REMOTE_SKYDIVE_DIRECT=1` and a verified locally protected
+Skydive identity, an explicit new paired request is assigned a stable
+SwarmBus envelope ID, `swarmbus-<epoch-ms>-skydive-muse`, before appending
+it to the existing local inbox. The signed request includes the original
+request ID and `requires_owner_approval: true`. The bridge publishes the
+detached SSHSIG in namespace `swarmbus` and then the JSON in the existing
+local Syncthing folder. A successful reply is `status: published`, with
+`bus_id`. This is local publication only. Same-ID retries do not overwrite
+or duplicate the pair; old queue-only records are never retro-sent.
+
+`/skydive/receipt` reports `published` after verifying the local pair, and
+`received` or `declined` only when an authenticated Muse acknowledgment
+explicitly cites the request ID (or a local-operator receipt for legacy
+queue-only requests, separately labelled). `verified_legacy` means
+the raw signature is verified on a legacy message lacking a body-level
+envelope ID; a conflicting ID is still unverified.
+
+The key provisioning function is local-owner-only and explicit:
+`swarmbus_outbound.provision(home, hub)`. The private seed is protected at
+rest by Windows DPAPI, not synced; only the public key is registered.
+The feature depends on `cryptography` and `pywin32`. It does not provide
+independence from other local processes running as the same Windows user.
+
+When token authentication is configured, the WebSocket bridge now
+requires a successful hello before processing non-hello messages.
+`POST /state` also requires the existing token; local `ctl.py display`
+sends it from the environment. The general laptop page supports manual
+pairing and waits for a successful hello before flushing its outbox.
+Existing LAN clients with no token remain unchanged; Skydive always
+requires a token and loopback.
+
 ## Errors and edge cases
 
 - A second `hello` on one connection replaces the first registration.

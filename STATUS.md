@@ -96,3 +96,36 @@ As of 2026-12-07. This file is the honest ledger; the demo output
    **Done ahead of the hardware steps** — published 2026-12-07 at
    https://github.com/vicjayjay/muse-remote-control (public, MIT),
    on Jack's approval, following the SongLock precedent.
+
+## Skydive extension (review branch, 2026-12-28)
+
+- Loopback browser request form, existing-token pairing, durable queue
+  receipt, explicit same-ID retry across restart, and separate local Muse
+  receipt; no command executor or external relay.
+- `python bridge/test_skydive.py`: 13 isolated tests passed; fixture token,
+  temporary directory, no real Muse or laptop; existing demo also passed.
+- Actual laptop checkout, pairing, service process, Muse consumer and
+  correlated real-laptop status-only receipt: **not verified**. Do not
+  claim the laptop is connected from the scratch tests. No deployment,
+  scheduled job, broker operation, or external service was performed.
+
+- Read-only incoming-message view tested using unsigned and signed fixture files, strict direct-recipient filtering and tampered-message rejection. Actual laptop integration and real receiver acknowledgement need separate evidence.
+
+## Direct Skydive outbound (review branch, 2026-12-28)
+
+- Explicit paired requests can publish a signed, idempotent SwarmBus
+  envelope to the pre-existing local hub. No command execution,
+  public relay, new network listener or automatic approval.
+- Cloud fixture tests: 15 passed, 1 Windows DPAPI fixture skipped as
+  expected; 23 existing demo checks passed. Windows direct fixture and
+  real recipient acknowledgement are separate acceptance steps.
+
+## Remember-browser pairing (review branch, 2026-12-28)
+
+- Opt-in seven-day Secure/HttpOnly/SameSite=Strict loopback cookie and
+  hash-only local session history. Existing token pairing and exact origin
+  remain required for session issuance. Explicit forget revokes the session.
+- Fixture tests cover cookie flags, store/expiry, restart, cross-origin
+  rejection, token rotation and revocation. Linux: 18 passed, one Windows
+  DPAPI fixture skipped; 23 existing demo checks passed. Real browser
+  acceptance remains a separate test.

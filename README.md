@@ -98,6 +98,88 @@ wiring drawings, and a script that checks every drawn wire against
 the firmware's pin constants). The hardware order is parked on our
 side until it isn't; everything else here runs today.
 
+## Skydive on the same laptop
+
+Use the existing bridge, not GitHub Issues, GitHub Actions, a public server,
+or a new command executor.
+
+1. Run the reviewed bridge checkout on the laptop that hosts the Muse inbox.
+   Keep the existing data directory (`MUSE_REMOTE_HOME`) and pairing token
+   (`MUSE_REMOTE_TOKEN`) available to the bridge. If the token is absent,
+   the Skydive endpoint refuses requests. Do not put a credential in source,
+   URLs, chat, or logs.
+2. In the laptop browser, open **http://127.0.0.1:8765/skydive** (use the
+   configured port if different). Enter the existing token on the laptop
+   and send a text request. Skydive can operate this page through its
+   normal screen controls. This route is intentionally loopback-only;
+   it is not a remotely accessible web hook.
+3. A successful reply contains an exact request ID and **QUEUED**. This
+   confirms the request is in the bridge inbox, not that Muse read it.
+   Disconnects never trigger an automatic resend; retry the same ID
+   explicitly (the bridge checks persisted IDs, including after restart).
+4. The existing local Muse consumer can list unacknowledged requests with
+   `python bridge/ctl.py skydive-pending`. After Muse actually reads the
+   named request, it may record an explicit acknowledgement using
+   `python bridge/ctl.py skydive-receipt <request-id> received` (or
+   `declined`). The page's **Check Muse receipt** button reads that
+   separate receipt. Keep a single local Muse-side receipt writer; an
+   acknowledgement is not completion, approval, or authorization.
+5. Before using real requests, send one harmless status-only request on
+   the local laptop and match the browser request ID, inbox record and
+   separate Muse receipt. Verify a retry does not add a second record.
+   If the laptop consumer is not installed/running or not reading the
+   same directory, stop at QUEUED rather than claiming delivery.
+
+To display inbound Muse messages from a **pre-existing synced SwarmBus folder**,
+set `MUSE_REMOTE_SWARMBUS_DIR` to its local directory when starting the
+bridge. The paired Skydive page reads only direct Muse-to-Skydive files,
+shows verified signature status against the local registered Muse public key,
+and refreshes every 30 seconds while visible. No additional VPS port is
+needed. This incoming-message view itself does not publish requests, register keys, or execute anything.
+
+### Remember this browser (opt-in)
+
+After pairing once, choose **Remember this browser for 7 days**. The local
+bridge issues a random, host-only persistent cookie scoped to `/skydive`
+with Secure, HttpOnly and SameSite=Strict attributes. The local session store
+holds only a keyed digest and expiry, never the raw cookie or pairing token.
+The token is cleared from the form after the browser has proven it accepted
+the cookie. Expiry and pairing-token rotation invalidate remembered sessions;
+**Forget this browser** revokes the current session. No session is minted
+without explicit token pairing. Loopback and exact-origin checks still apply.
+A remembered browser is part of the same local-user trust boundary, not
+ongoing owner approval for individual requests.
+
+### Direct authenticated outbound delivery (opt-in)
+
+On Windows, a local owner can provision a dedicated Skydive identity with
+`bridge/swarmbus_outbound.py`'s explicit `provision(home, hub)` function,
+using the existing local bridge data directory and Syncthing hub. The feature
+requires the installed `cryptography` and `pywin32` packages. The Ed25519
+private seed is encrypted at rest by Windows DPAPI in the local bridge data
+directory; only `keys/skydive.pub` is published to the existing registry.
+The same Windows-user trust boundary still applies. No public GitHub
+credential, network listener, or agent configuration is created.
+
+After separately verifying the registry, start the loopback bridge with
+`MUSE_REMOTE_SKYDIVE_DIRECT=1` and the existing local hub directory.
+A paired **Send request** now creates an immutable, signed
+Skydive-to-Muse JSON/SSHSIG pair in the existing hub, signature first.
+The status **PUBLISHED** means local hub publication, not VPS receipt.
+Syncthing carries the file; a matching, verified Muse acknowledgment is a
+separate receipt. Retries preserve the request ID and signing bytes; an
+existing different/partial message is never overwritten. Previously queued
+requests are not sent retroactively. Send only intentional requests for
+Muse to evaluate; they are not automatic shell commands or owner approvals.
+
+Skydive requests enter the existing JSONL inbox as `kind: command`,
+`source: skydive`, `requires_owner_approval: true`. They are **text requests
+for Muse to evaluate**, never shell input or approval actions. No automatic
+CLI invocation, broker action, change, deployment, or credential creation
+is implemented. Existing authorization and hold rules remain in force.
+The local test uses a temporary home directory, fixture pairing token and
+no real Muse: `python bridge/test_skydive.py`.
+
 ## Access: your network, no cloud
 
 By default everything lives on your own network: clients reach the bridge
