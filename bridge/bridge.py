@@ -47,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wsproto  # noqa: E402
 import swarmbus_view  # noqa: E402
+import swarmbus_outbound  # noqa: E402
 
 VERSION = "muse-remote-bridge/0.1.0"
 STATES = ("idle", "working", "waiting", "done", "error")
@@ -66,6 +67,8 @@ TRANSCRIBE_CMD = os.environ.get("MUSE_REMOTE_TRANSCRIBE_CMD", "")
 WEB_PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 SKYDIVE_PAGE = WEB_PAGE.with_name("skydive.html")
 SWARMBUS_DIR = os.environ.get("MUSE_REMOTE_SWARMBUS_DIR", "")
+SKYDIVE_DIRECT = os.environ.get("MUSE_REMOTE_SKYDIVE_DIRECT", "") == "1"
+SKYDIVE_KEY = HOME / "skydive-signing.dpapi"
 MAX_SKYDIVE_TEXT = 2000
 MAX_HTTP_BODY = 16384
 SKYDIVE_ID = re.compile(r"[a-f0-9]{32}")
@@ -466,26 +469,46 @@ class Bridge:
                 return await reply(400, {"ok": False, "error": "invalid request id"})
             try:
                 inbox = HOME / "inbox.jsonl"
-                found = False
+                found = None
                 if inbox.exists():
                     with inbox.open(encoding="utf-8") as fh:
                         for line in fh:
                             if line.strip():
                                 old = json.loads(line)
                                 if old.get("source") == "skydive" and old.get("id") == ident:
-                                    found = True
+                                    found = old
                                     break
                 if not found:
                     return await reply(404, {"ok": False, "error": "request not found"})
                 result = {"ok": True, "id": ident, "status": "queued"}
+                if found.get("bus_id"):
+                    result["bus_id"] = found["bus_id"]
+                    try:
+                        if swarmbus_outbound.already_published(SWARMBUS_DIR, SKYDIVE_KEY, found):
+                            result["status"] = "published"
+                    except Exception:
+                        # No external/secret detail in a response.
+                        result["publication_unverified"] = True
+                # A verified Muse message must explicitly acknowledge this
+                # exact request ID; it is never turned into an approval.
+                incoming = await asyncio.to_thread(swarmbus_view.latest_messages, SWARMBUS_DIR)
+                for msg in incoming.get("messages", []):
+                    body_text = msg.get("body", "")
+                    if (msg.get("signature") in ("verified", "verified_legacy")
+                            and re.search(r"(?<![a-f0-9])" + ident + r"(?![a-f0-9])", body_text, re.I)
+                            and (msg.get("type") in ("ack", "acknowledgment")
+                                 or body_text.lstrip().lower().startswith(("acknowledged:", "received:", "declined:")))):
+                        result.update(status="declined" if body_text.lstrip().lower().startswith("declined:") else "received",
+                                      receipt_source="signed_muse", receipt_id=msg["id"], ts=msg.get("ts"))
+                        return await reply(200, result)
                 receipts = HOME / "skydive-receipts.jsonl"
-                if receipts.exists():
+                if receipts.exists() and not found.get('bus_id'):
                     with receipts.open(encoding="utf-8") as fh:
                         for line in fh:
                             if line.strip():
                                 item = json.loads(line)
                                 if item.get("id") == ident and item.get("status") in ("received", "declined"):
-                                    result.update(status=item["status"], ts=item.get("ts"))
+                                    result.update(status=item["status"], ts=item.get("ts"), receipt_source="local_operator")
                 return await reply(200, result)
             except (OSError, ValueError, AttributeError):
                 return await reply(503, {"ok": False, "error": "receipt not verified"})
@@ -500,30 +523,44 @@ class Bridge:
         record = {"kind": "command", "device": "skydive", "source": "skydive",
                   "id": ident, "ts": now_iso(), "text": text,
                   "requires_owner_approval": True}
-        # One bridge process owns the inbox. Scan persisted ids before append;
-        # no await between scan and append, so concurrent retries cannot race.
-        # Malformed history fails closed instead of risking a duplicate.
+        # One bridge process owns the inbox. No await during queue/publish.
+        # Old records without a bus ID remain queue-only; never retro-send.
+        duplicate = False
         try:
             inbox = HOME / "inbox.jsonl"
+            records = []
             if inbox.exists():
                 with inbox.open(encoding="utf-8") as fh:
-                    for line in fh:
-                        if not line.strip():
-                            continue
-                        old = json.loads(line)
-                        if old.get("source") == "skydive" and old.get("id") == ident:
-                            if old.get("text") != text:
-                                return await reply(409, {"ok": False, "error": "request id conflict"})
-                            return await reply(200, {"ok": True, "id": ident,
-                                                      "status": "queued", "duplicate": True})
-            self.inbox(record, durable=True)
+                    records = [json.loads(line) for line in fh if line.strip()]
+                for old in records:
+                    if old.get("source") == "skydive" and old.get("id") == ident:
+                        if old.get("text") != text:
+                            return await reply(409, {"ok": False, "error": "request id conflict"})
+                        record, duplicate = old, True
+                        break
+            if not duplicate:
+                if SKYDIVE_DIRECT:
+                    if not SWARMBUS_DIR or not Path(SWARMBUS_DIR).is_dir():
+                        return await reply(503, {"ok": False, "error": "direct hub unavailable"})
+                    record["bus_id"] = swarmbus_outbound.allocate_id(Path(SWARMBUS_DIR), records)
+                self.inbox(record, durable=True)
         except (OSError, ValueError, AttributeError):
             return await reply(503, {"ok": False, "error": "inbox not verified; retry same id"})
-        # Do not print request text (private intent) to the bridge log.
-        event = self.session.add_event("command", "skydive", text)
-        await self.broadcast([{"v": 1, "type": "event", "event": event}])
-        return await reply(200, {"ok": True, "id": ident,
-                                  "status": "queued", "duplicate": False})
+        result = {"ok": True, "id": ident, "status": "queued", "duplicate": duplicate}
+        if record.get("bus_id"):
+            result["bus_id"] = record["bus_id"]
+            if not SKYDIVE_DIRECT:
+                return await reply(503, {"ok": False, "error": "direct publishing disabled; retry same id"})
+            try:
+                result["status"] = swarmbus_outbound.publish(SWARMBUS_DIR, SKYDIVE_KEY, record)
+            except Exception:
+                # Safe retry preserves the local ID and pinned envelope.
+                return await reply(503, {"ok": False, "id": ident, "status": "queued",
+                                         "error": "local queue stored; hub publish unverified, retry same id"})
+        if not duplicate:
+            event = self.session.add_event("command", "skydive", text)
+            await self.broadcast([{"v": 1, "type": "event", "event": event}])
+        return await reply(200, result)
 
     async def _http(self, method, path, headers, body, writer):
         if method == "GET" and path == "/skydive":
