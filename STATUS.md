@@ -119,3 +119,13 @@ As of 2026-12-07. This file is the honest ledger; the demo output
 - Cloud fixture tests: 15 passed, 1 Windows DPAPI fixture skipped as
   expected; 23 existing demo checks passed. Windows direct fixture and
   real recipient acknowledgement are separate acceptance steps.
+
+## Remember-browser pairing (review branch, 2026-12-28)
+
+- Opt-in seven-day Secure/HttpOnly/SameSite=Strict loopback cookie and
+  hash-only local session history. Existing token pairing and exact origin
+  remain required for session issuance. Explicit forget revokes the session.
+- Fixture tests cover cookie flags, store/expiry, restart, cross-origin
+  rejection, token rotation and revocation. Linux: 18 passed, one Windows
+  DPAPI fixture skipped; 23 existing demo checks passed. Real browser
+  acceptance remains a separate test.
