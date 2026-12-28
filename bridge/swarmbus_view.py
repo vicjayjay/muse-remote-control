@@ -80,12 +80,14 @@ def latest_messages(location):
                 signature = verify_muse(raw, file.with_name(file.name + ".sig"), hub)
                 ident = row.get("id")
                 # Signed payload identity must match the transport filename.
-                if signature == "verified" and ident != file.stem:
+                if signature == "verified" and not ident:
+                    signature = "verified_legacy"
+                elif signature == "verified" and ident != file.stem:
                     signature = "unverified"
                 result.append({"id": file.stem, "ts": row.get("ts") or stamp,
                     "subject": str(row.get("subject") or "")[:500],
                     "body": str(row.get("body") or "")[:MAX_BODY],
-                    "signature": signature})
+                    "signature": signature, "type": row.get("type")})
             except (OSError, ValueError, UnicodeError):
                 continue
         return {"status": "ok", "messages": result}
