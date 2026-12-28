@@ -30,11 +30,12 @@ class SkydiveTests(unittest.TestCase):
         self.proc = None
         self.start(TOKEN)
 
-    def start(self, token):
+    def start(self, token, direct=False):
         env = {**os.environ, "MUSE_REMOTE_HOME": str(self.home),
                "MUSE_REMOTE_PORT": str(self.port), "MUSE_REMOTE_BIND": "127.0.0.1",
                "MUSE_REMOTE_TOKEN": token, "MUSE_REMOTE_TRANSCRIBE_CMD": "",
-               "MUSE_REMOTE_SWARMBUS_DIR": str(self.home / "hub")}
+               "MUSE_REMOTE_SWARMBUS_DIR": str(self.home / "hub"),
+               "MUSE_REMOTE_SKYDIVE_DIRECT": "1" if direct else "0"}
         self.proc = subprocess.Popen([sys.executable, str(HERE / "bridge.py")],
                                      env=env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
@@ -211,6 +212,76 @@ class SkydiveTests(unittest.TestCase):
         path.write_text(json.dumps({"id": name, "from": "muse", "to": "skydive",
                                     "subject": "synthetic", "body": "changed"}))
         self.assertEqual(self.request({}, route="/skydive/messages")[1]["messages"][0]["signature"], "invalid")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH not installed")
+    def test_signed_bus_envelope_and_conflicts(self):
+        import swarmbus_outbound as outbound
+        hub = self.home / "hub"
+        keys = hub / "keys"
+        keys.mkdir(parents=True)
+        seed = os.urandom(32)
+        (keys / "skydive.pub").write_bytes(outbound.public_line(seed))
+        record = {"id": REQ["id"], "text": REQ["text"], "ts": "2026-12-28T00:00:00Z",
+                  "bus_id": outbound.allocate_id(hub, [])}
+        self.assertEqual(outbound.publish_with_seed(hub, seed, record), "published")
+        self.assertEqual(outbound.publish_with_seed(hub, seed, record), "published")
+        path = hub / (record["bus_id"] + ".json")
+        row = json.loads(path.read_bytes())
+        self.assertEqual(row["from"], "skydive")
+        self.assertEqual(row["to"], "muse")
+        self.assertTrue(row["requires_owner_approval"])
+        self.assertIn(REQ["id"], row["refs"])
+        allowed = self.home / "allowed"
+        allowed.write_bytes(b"skydive " + b" ".join(outbound.public_line(seed).split()[:2]) + b"\n")
+        verified = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed),
+                                   "-I", "skydive", "-n", "swarmbus", "-s", str(path)+".sig"],
+                                  input=path.read_bytes(), capture_output=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        with self.assertRaises(ValueError):
+            outbound.publish_with_seed(hub, seed, {**record, "text": "changed"})
+        with self.assertRaises(ValueError):
+            outbound.publish_with_seed(hub, os.urandom(32), record)
+        self.assertEqual(len(list(hub.glob("*.json"))), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows DPAPI fixture")
+    def test_windows_direct_publish_roundtrip(self):
+        import swarmbus_outbound as outbound
+        self.request()  # pre-direct legacy queue entry must never be forwarded
+        self.stop()
+        hub = self.home / "hub"
+        (hub / "keys").mkdir(parents=True)
+        self.assertEqual(outbound.provision(self.home, hub), "registered")
+        self.start(TOKEN, direct=True)
+        self.assertEqual(self.request()[1]["status"], "queued")
+        data = {"id": "b" * 32, "text": "Fixture status only"}
+        code, result = self.request(data)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["status"], "published")
+        self.assertTrue(self.request(data)[1]["duplicate"])
+        self.assertEqual(len(list(hub.glob("*.json"))), 1)
+        self.assertEqual(self.request({"id":data["id"]}, route="/skydive/receipt")[1]["status"], "published")
+        self.stop()
+        self.start(TOKEN, direct=True)
+        self.assertTrue(self.request(data)[1]["duplicate"])
+        self.assertEqual(len(list(hub.glob("*.json"))), 1)
+
+    def test_legacy_signed_muse_ack(self):
+        import swarmbus_outbound as outbound
+        self.assertEqual(self.request()[0], 200)
+        hub = self.home / "hub"
+        (hub / "keys").mkdir(parents=True)
+        seed = os.urandom(32)
+        (hub / "keys" / "muse.pub").write_bytes(outbound.public_line(seed))
+        path = hub / "swarmbus-5000-muse-skydive.json"
+        raw = json.dumps({"from":"muse","to":"skydive","body":"Acknowledged: "+REQ["id"]}).encode()
+        path.write_bytes(raw)
+        path.with_name(path.name+".sig").write_bytes(outbound.sshsig(seed, raw))
+        code, result = self.request({"id":REQ["id"]}, route="/skydive/receipt")
+        self.assertEqual(code,200)
+        self.assertEqual(result["receipt_source"],"signed_muse")
+        self.assertEqual(result["status"],"received")
+        self.assertEqual(result["receipt_id"],path.stem)
+        self.assertEqual(self.request({},route="/skydive/messages")[1]["messages"][0]["signature"],"verified_legacy")
 
     def test_unpaired_ws_no_command(self):
         async def run():
