@@ -137,6 +137,19 @@ shows verified signature status against the local registered Muse public key,
 and refreshes every 30 seconds while visible. No additional VPS port is
 needed. This incoming-message view itself does not publish requests, register keys, or execute anything.
 
+### Remember this browser (opt-in)
+
+After pairing once, choose **Remember this browser for 7 days**. The local
+bridge issues a random, host-only persistent cookie scoped to `/skydive`
+with Secure, HttpOnly and SameSite=Strict attributes. The local session store
+holds only a keyed digest and expiry, never the raw cookie or pairing token.
+The token is cleared from the form after the browser has proven it accepted
+the cookie. Expiry and pairing-token rotation invalidate remembered sessions;
+**Forget this browser** revokes the current session. No session is minted
+without explicit token pairing. Loopback and exact-origin checks still apply.
+A remembered browser is part of the same local-user trust boundary, not
+ongoing owner approval for individual requests.
+
 ### Direct authenticated outbound delivery (opt-in)
 
 On Windows, a local owner can provision a dedicated Skydive identity with
