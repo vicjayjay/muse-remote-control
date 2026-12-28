@@ -325,6 +325,18 @@ exactly-once execution or authenticate the identity of local filesystem
 writers. The bridge is still a mailbox. Do not feed request text to a
 shell or treat it as owner consent.
 
+### Remembered browser session
+
+The explicit authenticated `POST /skydive/pair` (empty JSON object and
+existing Bearer token) issues a seven-day random session cookie with
+`Secure; HttpOnly; SameSite=Strict; Path=/skydive` and no Domain.
+`POST /skydive/session` checks current remembered status; `POST /skydive/forget`
+revokes the current cookie and clears it. All require the existing exact
+local origin. Only the server's keyed digest and expiration are persisted;
+no pairing token or raw cookie is saved in the session file or JS storage.
+An expired, revoked or unverified session fails closed. The cookie is not
+approval or authority for the request text.
+
 ### Opt-in direct Skydive publication
 
 With `MUSE_REMOTE_SKYDIVE_DIRECT=1` and a verified locally protected
