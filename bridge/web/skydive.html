@@ -15,7 +15,7 @@
 </style></head>
 <body><main>
 <h1>Send a request to Muse</h1>
-<p>Skydive uses the existing laptop bridge. A queue receipt means the request is stored, not that Muse accepted or completed it.</p>
+<p>Skydive uses the existing laptop bridge. A queue receipt means the request is stored; PUBLISHED means its signed SwarmBus file is in the local hub. Neither means Muse accepted or completed it.</p>
 <form id="request">
 <label for="token">Existing bridge pairing token</label>
 <input id="token" type="password" autocomplete="off" required>
@@ -33,7 +33,7 @@
 <p class="small">Requests are not approvals. No action, deployment, live trading or shell execution is performed by this page. If the bridge is unavailable, nothing sends automatically.</p>
 <hr>
 <h2>Messages from Muse</h2>
-<p class="small">Direct messages from the existing synced hub. Verified means the signature matches Muse’s registered key. Unsigned, invalid or unverified messages are not authenticated instructions.</p>
+<p class="small">Direct messages from the existing synced hub. Verified means the signature matches Muse’s registered key. Verified_legacy is a valid signature on a legacy envelope without a body-level message ID. Unsigned, invalid or unverified messages are not authenticated instructions.</p>
 <button id="refreshMessages" type="button">Refresh Muse messages</button>
 <label><input id="autoRefresh" type="checkbox" checked style="width:auto"> Refresh every 30 seconds while this page is open</label>
 <output id="messageStatus" role="status">Pair locally, then refresh.</output>
@@ -62,8 +62,8 @@ async function submit(){
       headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
       body:JSON.stringify(pending),signal:controller.signal});
     const j=await r.json();
-    if(r.ok&&j.ok===true&&j.status==="queued"&&j.id===pending.id){
-      $("receipt").textContent="QUEUED · "+j.id+(j.duplicate?" · existing receipt":"")+" · awaiting Muse";
+    if(r.ok&&j.ok===true&&["queued","published"].includes(j.status)&&j.id===pending.id){
+      $("receipt").textContent=j.status.toUpperCase()+" · "+j.id+(j.bus_id?" · "+j.bus_id:"")+(j.duplicate?" · existing receipt":"")+" · awaiting Muse";
       $("lookupId").value=j.id;
       pending=null; $("text").value="";
     }else{
@@ -97,9 +97,9 @@ $("check").addEventListener("click", async()=>{
       headers:{"Content-Type":"application/json","Authorization":"Bearer "+$("token").value},
       body:JSON.stringify({id}),signal:controller.signal});
     const j=await r.json();
-    if(r.ok&&j.ok&&j.id===id&&["queued","received","declined"].includes(j.status)){
+    if(r.ok&&j.ok&&j.id===id&&["queued","published","received","declined"].includes(j.status)){
       $("receipt").textContent=j.status.toUpperCase()+" · "+id+(j.ts?" · "+j.ts:"")+
-        (j.status==="queued"?" · awaiting Muse":" · local acknowledgement only; not execution");
+        (["queued","published"].includes(j.status)?" · awaiting Muse":j.receipt_source==="signed_muse"?" · signed Muse acknowledgment; not execution":" · local acknowledgment only; not execution");
     }else $("receipt").textContent="Receipt unknown: "+(j.error||"unexpected response");
   }catch(_){$("receipt").textContent="Receipt unknown; no request was resent."}
   finally{clearTimeout(timer);busy=false;controls()}
