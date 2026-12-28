@@ -304,7 +304,7 @@ automatic execution is added.
 | `POST /skydive/messages` | Same authentication; body is `{}`. Reads only direct Muse-to-Skydive files from the configured local SwarmBus folder, with verified/unsigned/invalid/unverified signature labels. |
 | `POST /skydive/receipt` | Same authentication; body is exactly `{"id":"<request-id>"}`. Returns queued, received, or declined, never an execution/approval claim. |
 
-The inbound view uses the pre-existing local synced folder (`MUSE_REMOTE_SWARMBUS_DIR`), not an external endpoint. It does not dispatch outbound requests to SwarmBus or treat incoming text as instructions.
+The inbound view uses the pre-existing local synced folder (`MUSE_REMOTE_SWARMBUS_DIR`), not an external endpoint. It does not dispatch outbound requests or treat incoming text as instructions.
 
 The command path appends to the existing `inbox.jsonl`, with the same
 `command` kind, plus `source: skydive` and `requires_owner_approval: true`.
@@ -324,6 +324,31 @@ bridge writer and one local receipt writer. This protocol does not claim
 exactly-once execution or authenticate the identity of local filesystem
 writers. The bridge is still a mailbox. Do not feed request text to a
 shell or treat it as owner consent.
+
+### Opt-in direct Skydive publication
+
+With `MUSE_REMOTE_SKYDIVE_DIRECT=1` and a verified locally protected
+Skydive identity, an explicit new paired request is assigned a stable
+SwarmBus envelope ID, `swarmbus-<epoch-ms>-skydive-muse`, before appending
+it to the existing local inbox. The signed request includes the original
+request ID and `requires_owner_approval: true`. The bridge publishes the
+detached SSHSIG in namespace `swarmbus` and then the JSON in the existing
+local Syncthing folder. A successful reply is `status: published`, with
+`bus_id`. This is local publication only. Same-ID retries do not overwrite
+or duplicate the pair; old queue-only records are never retro-sent.
+
+`/skydive/receipt` reports `published` after verifying the local pair, and
+`received` or `declined` only when an authenticated Muse acknowledgment
+explicitly cites the request ID (or a local-operator receipt for legacy
+queue-only requests, separately labelled). `verified_legacy` means
+the raw signature is verified on a legacy message lacking a body-level
+envelope ID; a conflicting ID is still unverified.
+
+The key provisioning function is local-owner-only and explicit:
+`swarmbus_outbound.provision(home, hub)`. The private seed is protected at
+rest by Windows DPAPI, not synced; only the public key is registered.
+The feature depends on `cryptography` and `pywin32`. It does not provide
+independence from other local processes running as the same Windows user.
 
 When token authentication is configured, the WebSocket bridge now
 requires a successful hello before processing non-hello messages.
