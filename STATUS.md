@@ -96,3 +96,15 @@ As of 2026-12-07. This file is the honest ledger; the demo output
    **Done ahead of the hardware steps** — published 2026-12-07 at
    https://github.com/vicjayjay/muse-remote-control (public, MIT),
    on Jack's approval, following the SongLock precedent.
+
+## Skydive extension (review branch, 2026-12-28)
+
+- Loopback browser request form, existing-token pairing, durable queue
+  receipt, explicit same-ID retry across restart, and separate local Muse
+  receipt; no command executor or external relay.
+- `python bridge/test_skydive.py`: 11 isolated tests passed; fixture token,
+  temporary directory, no real Muse or laptop; existing demo also passed.
+- Actual laptop checkout, pairing, service process, Muse consumer and
+  correlated real-laptop status-only receipt: **not verified**. Do not
+  claim the laptop is connected from the scratch tests. No deployment,
+  scheduled job, broker operation, or external service was performed.
