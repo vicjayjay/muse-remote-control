@@ -73,6 +73,13 @@
     <div id="conn"><span id="connDot"></span><span id="connText">connecting…</span></div>
   </header>
 
+  <section class="card" aria-label="Bridge pairing">
+    <div class="row">
+      <input id="pairToken" type="password" autocomplete="off" aria-label="Bridge pairing token" placeholder="Bridge token (if configured)">
+      <button id="pair">Pair</button>
+    </div>
+    <div class="hint">Local typed requests: <a href="/skydive">Skydive</a></div>
+  </section>
   <section class="card" aria-label="Muse status">
     <span id="statePill">idle</span>
     <div id="stateText">—</div>
@@ -112,6 +119,7 @@
 const $ = (id) => document.getElementById(id);
 const deviceId = "laptop-" + Math.random().toString(16).slice(2, 8);
 let ws = null, lastSeq = 0, reconnectMs = 500, outbox = [];
+let paired = false, authFailed = false;
 
 function setConn(on, label) {
   $("connDot").className = on ? "on" : "";
@@ -120,7 +128,7 @@ function setConn(on, label) {
 }
 
 function send(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if (paired && ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
   } else if (msg.type === "command" || msg.type === "action") {
     // Offline outbox: queue text intents while the bridge is unreachable
@@ -180,10 +188,17 @@ function prependEvent(ev) {
 }
 
 function handle(msg) {
-  if (msg.type === "state_snapshot") {
+  if (msg.type === "welcome") {
+    paired = true;
+    authFailed = false;
+    reconnectMs = 500;
+    setConn(true, "paired");
+  } else if (msg.type === "state_snapshot") {
+    lastSeq = 0;
     renderState(msg.state, msg.text);
     renderDisplay(msg.display);
     renderFeed(msg.history || []);
+    while (paired && outbox.length) ws.send(JSON.stringify(outbox.shift()));
   } else if (msg.type === "state") {
     renderState(msg.state, msg.text);
   } else if (msg.type === "display") {
@@ -198,6 +213,14 @@ function handle(msg) {
     lastSeq = Math.max(lastSeq, ev.seq || 0);
     prependEvent(ev);
   } else if (msg.type === "ack") {
+    if (msg.id === "hello" && msg.ok === false) {
+      authFailed = true;
+      paired = false;
+      setConn(false, "pairing required");
+      $("heard").textContent = "Enter the bridge token and press Pair.";
+      ws.close();
+      return;
+    }
     if (msg.detail && msg.detail.startsWith("heard: ")) {
       $("heard").textContent = "🎧 " + msg.detail;
     }
@@ -209,11 +232,10 @@ function connect() {
   ws = new WebSocket(proto + "://" + location.host + "/ws");
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    setConn(true, "connected");
-    reconnectMs = 500;
-    send({ v: 1, type: "hello", device_id: deviceId, name: "Laptop",
-           kind: "laptop", caps: ["audio", "display", "actions"] });
-    while (outbox.length) ws.send(JSON.stringify(outbox.shift()));
+    paired = false;
+    setConn(false, "pairing…");
+    ws.send(JSON.stringify({ v: 1, type: "hello", device_id: deviceId, name: "Laptop",
+           kind: "laptop", caps: ["audio", "display", "actions"], token: $("pairToken").value }));
   };
   ws.onmessage = (e) => {
     if (typeof e.data === "string") {
@@ -221,7 +243,9 @@ function connect() {
     }
   };
   ws.onclose = () => {
-    setConn(false, "reconnecting…");
+    paired = false;
+    setConn(false, authFailed ? "pairing required" : "reconnecting…");
+    if (authFailed) return;
     setTimeout(connect, reconnectMs);
     reconnectMs = Math.min(reconnectMs * 2, 5000);
   };
@@ -232,7 +256,7 @@ function connect() {
 let recorder = null, chunks = [], recording = false;
 
 async function pttStart() {
-  if (recording || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (recording || !paired || !ws || ws.readyState !== WebSocket.OPEN) return;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -261,7 +285,7 @@ async function pttSend() {
   $("ptt").classList.remove("recording");
   $("ptt").textContent = "Hold to talk";
   if (recorder) recorder.stream.getTracks().forEach((t) => t.stop());
-  if (!chunks.length) return;
+  if (!chunks.length || !paired || !ws || ws.readyState !== WebSocket.OPEN) return;
   const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
   const buf = await blob.arrayBuffer();
   const id = "lap-" + Date.now().toString(16);
@@ -313,6 +337,13 @@ document.querySelectorAll("[data-action]").forEach((btn) => {
   });
 });
 
+$("pair").addEventListener("click", () => {
+  const wasFailed = authFailed;
+  authFailed = false;
+  paired = false;
+  if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+  else if (wasFailed || !ws) connect();
+});
 connect();
 </script>
 </body>
