@@ -135,8 +135,29 @@ set `MUSE_REMOTE_SWARMBUS_DIR` to its local directory when starting the
 bridge. The paired Skydive page reads only direct Muse-to-Skydive files,
 shows verified signature status against the local registered Muse public key,
 and refreshes every 30 seconds while visible. No additional VPS port is
-needed. This is a read-only view; it does not forward an outbound request,
-register a signing identity, or execute anything in a message.
+needed. This incoming-message view itself does not publish requests, register keys, or execute anything.
+
+### Direct authenticated outbound delivery (opt-in)
+
+On Windows, a local owner can provision a dedicated Skydive identity with
+`bridge/swarmbus_outbound.py`'s explicit `provision(home, hub)` function,
+using the existing local bridge data directory and Syncthing hub. The feature
+requires the installed `cryptography` and `pywin32` packages. The Ed25519
+private seed is encrypted at rest by Windows DPAPI in the local bridge data
+directory; only `keys/skydive.pub` is published to the existing registry.
+The same Windows-user trust boundary still applies. No public GitHub
+credential, network listener, or agent configuration is created.
+
+After separately verifying the registry, start the loopback bridge with
+`MUSE_REMOTE_SKYDIVE_DIRECT=1` and the existing local hub directory.
+A paired **Send request** now creates an immutable, signed
+Skydive-to-Muse JSON/SSHSIG pair in the existing hub, signature first.
+The status **PUBLISHED** means local hub publication, not VPS receipt.
+Syncthing carries the file; a matching, verified Muse acknowledgment is a
+separate receipt. Retries preserve the request ID and signing bytes; an
+existing different/partial message is never overwritten. Previously queued
+requests are not sent retroactively. Send only intentional requests for
+Muse to evaluate; they are not automatic shell commands or owner approvals.
 
 Skydive requests enter the existing JSONL inbox as `kind: command`,
 `source: skydive`, `requires_owner_approval: true`. They are **text requests
