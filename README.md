@@ -130,6 +130,14 @@ or a new command executor.
    If the laptop consumer is not installed/running or not reading the
    same directory, stop at QUEUED rather than claiming delivery.
 
+To display inbound Muse messages from a **pre-existing synced SwarmBus folder**,
+set `MUSE_REMOTE_SWARMBUS_DIR` to its local directory when starting the
+bridge. The paired Skydive page reads only direct Muse-to-Skydive files,
+shows verified signature status against the local registered Muse public key,
+and refreshes every 30 seconds while visible. No additional VPS port is
+needed. This is a read-only view; it does not forward an outbound request,
+register a signing identity, or execute anything in a message.
+
 Skydive requests enter the existing JSONL inbox as `kind: command`,
 `source: skydive`, `requires_owner_approval: true`. They are **text requests
 for Muse to evaluate**, never shell input or approval actions. No automatic
