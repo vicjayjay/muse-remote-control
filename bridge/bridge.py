@@ -33,6 +33,9 @@ Configuration (environment):
 import asyncio
 import base64
 import json
+import hmac
+import ipaddress
+import re
 import os
 import sys
 import time
@@ -60,6 +63,35 @@ BIND = os.environ.get("MUSE_REMOTE_BIND", "0.0.0.0")
 TOKEN = os.environ.get("MUSE_REMOTE_TOKEN", "")
 TRANSCRIBE_CMD = os.environ.get("MUSE_REMOTE_TRANSCRIBE_CMD", "")
 WEB_PAGE = Path(__file__).resolve().parent / "web" / "index.html"
+SKYDIVE_PAGE = WEB_PAGE.with_name("skydive.html")
+MAX_SKYDIVE_TEXT = 2000
+MAX_HTTP_BODY = 16384
+SKYDIVE_ID = re.compile(r"[a-f0-9]{32}")
+
+
+def token_matches(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return hmac.compare_digest(value.encode("utf-8"), TOKEN.encode("utf-8"))
+    except UnicodeError:
+        return False
+
+
+def local_origin(headers, writer, require_origin=False):
+    """Only an actual loopback HTTP client with an exact local host/origin."""
+    peer = writer.get_extra_info("peername")
+    try:
+        if not peer or not ipaddress.ip_address(peer[0]).is_loopback:
+            return False
+    except ValueError:
+        return False
+    host = headers.get("host", "").lower()
+    if host not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}:
+        return False
+    origin = headers.get("origin")
+    return ((not require_origin and origin is None)
+            or origin == f"http://{host}")
 
 
 def now_iso() -> str:
@@ -157,10 +189,13 @@ class Bridge:
     def log(self, msg: str):
         print(f"[bridge {now_iso()}] {msg}", flush=True)
 
-    def inbox(self, record: dict):
+    def inbox(self, record: dict, durable=False):
         HOME.mkdir(parents=True, exist_ok=True)
-        with open(HOME / "inbox.jsonl", "a") as fh:
+        with open(HOME / "inbox.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
+            if durable:
+                fh.flush()
+                os.fsync(fh.fileno())
 
     async def broadcast(self, msgs):
         for msg in msgs:
@@ -228,7 +263,9 @@ class Bridge:
 
     # -- device message handling -------------------------------------------
     async def on_hello(self, dev: Device, msg: dict):
-        if TOKEN and msg.get("token") != TOKEN:
+        if TOKEN and not token_matches(msg.get("token")):
+            self.devices.discard(dev)
+            dev.capture = None
             await dev.send_json({"v": 1, "type": "ack", "id": "hello",
                                  "ok": False, "detail": "bad token"})
             self.log(f"rejected hello from {msg.get('device_id')} (bad token)")
@@ -272,10 +309,17 @@ class Bridge:
         self.log(f"voice from {dev.name}: {len(data)} B -> {detail}")
 
     async def on_message(self, dev: Device, msg: dict):
+        if not isinstance(msg, dict):
+            return
         mtype = msg.get("type")
         if mtype == "hello":
             await self.on_hello(dev, msg)
-        elif mtype == "ptt_start":
+            return
+        if dev not in self.devices:
+            await dev.send_json({"v": 1, "type": "ack", "id": msg.get("id"),
+                                 "ok": False, "detail": "hello required"})
+            return
+        if mtype == "ptt_start":
             dev.capture = {"id": str(msg.get("id", "")),
                            "format": str(msg.get("format", "pcm16")),
                            "chunks": [], "bytes": 0}
@@ -336,8 +380,8 @@ class Bridge:
                 await self._upgrade(reader, writer, headers)
                 await self._ws_loop(reader, writer)
             else:
-                await self._http(method, path, body, writer)
-        except (ConnectionError, asyncio.IncompleteReadError):
+                await self._http(method, path, headers, body, writer)
+        except (ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
             self.devices = {d for d in self.devices if d.writer is not writer}
@@ -367,9 +411,14 @@ class Bridge:
                 key, value = line.decode("latin-1").split(":", 1)
                 headers[key.strip().lower()] = value.strip()
         body = b""
-        length = int(headers.get("content-length", "0") or "0")
+        try:
+            length = int(headers.get("content-length", "0") or "0")
+        except ValueError:
+            return None
+        if not 0 <= length <= MAX_HTTP_BODY:
+            return None
         if length:
-            body = await reader.readexactly(length)
+            body = await asyncio.wait_for(reader.readexactly(length), timeout=15)
         return method, path, headers, body
 
     async def _upgrade(self, reader, writer, headers):
@@ -382,8 +431,103 @@ class Bridge:
             f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         await writer.drain()
 
-    async def _http(self, method, path, body, writer):
-        if method == "GET" and path in ("/", "/index.html"):
+    async def skydive_command(self, headers, body, writer, receipt_only=False):
+        # A request is only a mailbox record. It is not a shell command,
+        # an approval, or evidence of Muse's receipt/execution.
+        async def reply(status, result):
+            return await self._http_reply(
+                writer, status, json.dumps(result).encode(), "application/json")
+
+        if not local_origin(headers, writer, require_origin=True):
+            return await reply(403, {"ok": False, "error": "local origin required"})
+        if not TOKEN:
+            return await reply(503, {"ok": False, "error": "bridge pairing not configured"})
+        authorization = headers.get("authorization", "")
+        if not authorization.startswith("Bearer ") or not token_matches(authorization[7:]):
+            return await reply(401, {"ok": False, "error": "pairing required"})
+        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return await reply(400, {"ok": False, "error": "JSON required"})
+        try:
+            data = json.loads(body)
+        except (ValueError, UnicodeError):
+            data = None
+        if receipt_only:
+            if not isinstance(data, dict) or set(data) != {"id"}:
+                return await reply(400, {"ok": False, "error": "id required"})
+            ident = data["id"]
+            if not isinstance(ident, str) or not SKYDIVE_ID.fullmatch(ident):
+                return await reply(400, {"ok": False, "error": "invalid request id"})
+            try:
+                inbox = HOME / "inbox.jsonl"
+                found = False
+                if inbox.exists():
+                    with inbox.open(encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                old = json.loads(line)
+                                if old.get("source") == "skydive" and old.get("id") == ident:
+                                    found = True
+                                    break
+                if not found:
+                    return await reply(404, {"ok": False, "error": "request not found"})
+                result = {"ok": True, "id": ident, "status": "queued"}
+                receipts = HOME / "skydive-receipts.jsonl"
+                if receipts.exists():
+                    with receipts.open(encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                item = json.loads(line)
+                                if item.get("id") == ident and item.get("status") in ("received", "declined"):
+                                    result.update(status=item["status"], ts=item.get("ts"))
+                return await reply(200, result)
+            except (OSError, ValueError, AttributeError):
+                return await reply(503, {"ok": False, "error": "receipt not verified"})
+        if not isinstance(data, dict) or set(data) != {"id", "text"}:
+            return await reply(400, {"ok": False, "error": "id and text required"})
+        ident, text = data["id"], data["text"]
+        if not isinstance(ident, str) or not SKYDIVE_ID.fullmatch(ident):
+            return await reply(400, {"ok": False, "error": "invalid request id"})
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_SKYDIVE_TEXT:
+            return await reply(400, {"ok": False, "error": "invalid command text"})
+        text = text.strip()
+        record = {"kind": "command", "device": "skydive", "source": "skydive",
+                  "id": ident, "ts": now_iso(), "text": text,
+                  "requires_owner_approval": True}
+        # One bridge process owns the inbox. Scan persisted ids before append;
+        # no await between scan and append, so concurrent retries cannot race.
+        # Malformed history fails closed instead of risking a duplicate.
+        try:
+            inbox = HOME / "inbox.jsonl"
+            if inbox.exists():
+                with inbox.open(encoding="utf-8") as fh:
+                    for line in fh:
+                        if not line.strip():
+                            continue
+                        old = json.loads(line)
+                        if old.get("source") == "skydive" and old.get("id") == ident:
+                            if old.get("text") != text:
+                                return await reply(409, {"ok": False, "error": "request id conflict"})
+                            return await reply(200, {"ok": True, "id": ident,
+                                                      "status": "queued", "duplicate": True})
+            self.inbox(record, durable=True)
+        except (OSError, ValueError, AttributeError):
+            return await reply(503, {"ok": False, "error": "inbox not verified; retry same id"})
+        # Do not print request text (private intent) to the bridge log.
+        event = self.session.add_event("command", "skydive", text)
+        await self.broadcast([{"v": 1, "type": "event", "event": event}])
+        return await reply(200, {"ok": True, "id": ident,
+                                  "status": "queued", "duplicate": False})
+
+    async def _http(self, method, path, headers, body, writer):
+        if method == "GET" and path == "/skydive":
+            if not local_origin(headers, writer):
+                return await self._http_reply(writer, 403, b"local access only", "text/plain")
+            payload = SKYDIVE_PAGE.read_bytes()
+            ctype = "text/html; charset=utf-8"
+        elif method == "POST" and path in ("/skydive/command", "/skydive/receipt"):
+            return await self.skydive_command(headers, body, writer,
+                                              receipt_only=path.endswith("/receipt"))
+        elif method == "GET" and path in ("/", "/index.html"):
             payload = WEB_PAGE.read_bytes()
             ctype = "text/html; charset=utf-8"
         elif method == "GET" and path == "/healthz":
@@ -395,6 +539,10 @@ class Bridge:
                  "text": self.session.text}).encode()
             ctype = "application/json"
         elif method == "POST" and path == "/state":
+            authorization = headers.get("authorization", "")
+            if TOKEN and (not authorization.startswith("Bearer ")
+                          or not token_matches(authorization[7:])):
+                return await self._http_reply(writer, 401, b'{"ok": false}', "application/json")
             try:
                 data = json.loads(body or b"{}")
             except ValueError:
@@ -419,11 +567,16 @@ class Bridge:
         await self._http_reply(writer, 200, payload, ctype)
 
     async def _http_reply(self, writer, status, payload, ctype):
-        reason = {200: "OK", 400: "Bad Request", 404: "Not Found"}[status]
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized",
+                  403: "Forbidden", 404: "Not Found", 409: "Conflict",
+                  503: "Service Unavailable"}[status]
         writer.write((
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {ctype}\r\n"
             f"Content-Length: {len(payload)}\r\n"
+            "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "X-Frame-Options: DENY\r\n"
             "Connection: close\r\n\r\n").encode() + payload)
         await writer.drain()
 
