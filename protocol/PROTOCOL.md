@@ -291,6 +291,45 @@ HTTP endpoints on the same port as the WebSocket:
 | `GET /state`  | The current state as JSON. |
 | `POST /state` | Set the state: `{"state": "working", "text": "…"}`. Broadcast to all devices. An optional `"display": {"line1": "…", "line2": "…"}` is forwarded as a `display` message. |
 
+## Local Skydive HTTP extension
+
+This is a separate loopback-only UI on the same bridge; the WebSocket
+protocol and existing clients remain in place. No external relay or
+automatic execution is added.
+
+| Route | Result |
+|---|---|
+| `GET /skydive` | Local browser form; contains no private inbox data. |
+| `POST /skydive/command` | Requires local peer, exact local Host/Origin, JSON, and existing `MUSE_REMOTE_TOKEN` in `Authorization: Bearer …`. Body is exactly `{"id":"<32 lowercase hex characters>","text":"<1–2000 characters>"}`. |
+| `POST /skydive/receipt` | Same authentication; body is exactly `{"id":"<request-id>"}`. Returns queued, received, or declined, never an execution/approval claim. |
+
+The command path appends to the existing `inbox.jsonl`, with the same
+`command` kind, plus `source: skydive` and `requires_owner_approval: true`.
+It broadcasts the normal command event to existing clients. A reply of
+`{"ok":true,"id":"…","status":"queued","duplicate":false}` is a
+queue receipt only. A repeated ID with the same text gives the existing
+receipt (`duplicate:true`); a different text with the same ID fails.
+A missing token, unknown origin, malformed request or unverifiable inbox
+fails closed. No secrets are copied to the record or saved by the page.
+No offline automatic replay: manually retry the same ID.
+
+Local Muse may inspect pending requests using `ctl.py skydive-pending`
+and write a receipt for a request it actually read via `ctl.py
+skydive-receipt <id> received|declined`. Receipts are appended to
+`skydive-receipts.jsonl`; only the local consumer creates them. Use one
+bridge writer and one local receipt writer. This protocol does not claim
+exactly-once execution or authenticate the identity of local filesystem
+writers. The bridge is still a mailbox. Do not feed request text to a
+shell or treat it as owner consent.
+
+When token authentication is configured, the WebSocket bridge now
+requires a successful hello before processing non-hello messages.
+`POST /state` also requires the existing token; local `ctl.py display`
+sends it from the environment. The general laptop page supports manual
+pairing and waits for a successful hello before flushing its outbox.
+Existing LAN clients with no token remain unchanged; Skydive always
+requires a token and loopback.
+
 ## Errors and edge cases
 
 - A second `hello` on one connection replaces the first registration.
